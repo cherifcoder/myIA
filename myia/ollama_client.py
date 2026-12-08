@@ -13,12 +13,14 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Iterator, Sequence
 from urllib.parse import urlparse
 
 import requests
 
-from .config import DEFAULT_HOST
+from .config import DEFAULT_HOST, app_data_dir
 
 
 class OllamaError(RuntimeError):
@@ -287,6 +289,139 @@ def model_available(names: Sequence[str], requested: str) -> bool:
     return bool(candidates & available)
 
 
+def manifest_model_name(relative_path: str) -> str | None:
+    """Déduit ``nom:tag`` depuis un chemin de manifeste Ollama.
+
+    Exemple : ``registry.ollama.ai/library/qwen3.8/27b`` → ``qwen3.8:27b``.
+    """
+
+    parts = [part for part in str(relative_path or "").replace("\\", "/").split("/") if part]
+    if len(parts) < 2:
+        return None
+    if any(part.startswith(".") for part in parts):
+        return None
+    if len(parts) >= 3 and (
+        "." in parts[0] or ":" in parts[0] or parts[0] == "registry.ollama.ai"
+    ):
+        parts = parts[1:]
+    if parts and parts[0] == "library":
+        parts = parts[1:]
+    if len(parts) < 2:
+        return None
+    name = "/".join(parts[:-1]).strip()
+    tag = parts[-1].strip()
+    if not name or not tag:
+        return None
+    return f"{name}:{tag}"
+
+
+def _models_roots() -> list[Path]:
+    roots: list[Path] = []
+    configured = os.environ.get("OLLAMA_MODELS")
+    if configured:
+        roots.append(Path(configured).expanduser())
+    home = Path.home()
+    roots.append(home / ".ollama" / "models")
+    user_profile = os.environ.get("USERPROFILE")
+    if user_profile:
+        roots.append(Path(user_profile) / ".ollama" / "models")
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        key = str(root).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return unique
+
+
+def discover_local_models() -> list[ModelInfo]:
+    """Liste les modèles téléchargés en lisant les manifestes Ollama.
+
+    Cette détection fonctionne même quand le serveur Ollama est arrêté, ce qui
+    permet de remplir la liste déroulante dès le démarrage de myIA.
+    """
+
+    found: dict[str, ModelInfo] = {}
+    for root in _models_roots():
+        manifests = root / "manifests"
+        if not manifests.is_dir() and (root / "registry.ollama.ai").is_dir():
+            manifests = root
+        if not manifests.is_dir():
+            continue
+        try:
+            paths = list(manifests.rglob("*"))
+        except OSError:
+            continue
+        for path in paths:
+            try:
+                if not path.is_file():
+                    continue
+                relative = path.relative_to(manifests).as_posix()
+            except (OSError, ValueError):
+                continue
+            name = manifest_model_name(relative)
+            if not name or name in found:
+                continue
+            size = 0
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(payload, dict):
+                    layers = payload.get("layers") or []
+                    if isinstance(layers, list):
+                        size = sum(
+                            int(layer.get("size") or 0)
+                            for layer in layers
+                            if isinstance(layer, dict)
+                        )
+                    config = payload.get("config")
+                    if isinstance(config, dict):
+                        size += int(config.get("size") or 0)
+            except (OSError, ValueError, TypeError):
+                size = 0
+            try:
+                modified = datetime.fromtimestamp(
+                    path.stat().st_mtime, tz=timezone.utc
+                ).isoformat(timespec="seconds")
+            except OSError:
+                modified = ""
+            found[name] = ModelInfo(name=name, size=max(0, size), modified_at=modified)
+    return sorted(found.values(), key=lambda model: model.name.lower())
+
+
+def detect_default_ollama(host: str) -> str | None:
+    """Retourne l'URL Ollama par défaut si elle répond et remplace un port erroné.
+
+    Cela évite d'attendre 60 s lorsqu'une ancienne configuration pointe vers un
+    port local qui n'existe plus, alors que l'installation standard écoute sur
+    127.0.0.1:11434.
+    """
+
+    configured = _base(host)
+    default = _base(DEFAULT_HOST)
+    if configured.lower() == default.lower():
+        return None
+    if not is_local_host(configured):
+        return None
+    if host_port(configured) == host_port(default):
+        return None
+    if is_server_up(default):
+        return default
+    return None
+
+
+def _read_log_tail(path: Path | None, limit: int = 3000) -> str:
+    if path is None:
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if len(text) > limit:
+        text = "…\n" + text[-limit:]
+    return text
+
+
 def ensure_server(
     host: str,
     on_status: Callable[[str], None] | None = None,
@@ -301,6 +436,42 @@ def ensure_server(
         raise OllamaError(
             f"Le serveur distant {host} ne répond pas.\n"
             "Le démarrage automatique n'est possible que pour une instance locale."
+        )
+
+    # Le port est peut-être déjà occupé par une instance en cours de démarrage
+    # (ou par un autre programme). Dans ce cas, lancer un second « ollama serve »
+    # ne peut pas réussir : autant l'expliquer tout de suite.
+    existing_pids = find_server_pids(host)
+    if existing_pids:
+        grace = time.monotonic() + 4.0
+        while time.monotonic() < grace:
+            if is_server_up(host, timeout=1.0):
+                if on_status:
+                    on_status("Serveur Ollama prêt.")
+                return True
+            time.sleep(0.3)
+        recognized: list[str] = []
+        others: list[str] = []
+        for pid in existing_pids:
+            is_ollama, detail = _process_info(pid)
+            name = detail.splitlines()[0] if detail else "inconnu"
+            line = f"PID {pid} ({name})"
+            (recognized if is_ollama else others).append(line)
+        port = host_port(host)
+        if recognized:
+            raise OllamaError(
+                f"Une instance Ollama occupe déjà le port {port} mais son API ne "
+                "répond pas.\n\nProcessus :\n  "
+                + "\n  ".join(recognized)
+                + "\n\nAttendez quelques secondes, ou arrêtez-la depuis la barre "
+                "des tâches puis relancez myIA.\n"
+                "L'option « Arrêter et relancer » du démarrage peut aussi être utilisée."
+            )
+        raise OllamaError(
+            f"Le port {port} est déjà utilisé par un autre programme :\n  "
+            + "\n  ".join(others)
+            + "\n\nLibérez ce port ou modifiez « host » dans la configuration "
+            "(http://127.0.0.1:11434 par défaut)."
         )
 
     executable = find_ollama_executable()
@@ -318,12 +489,19 @@ def ensure_server(
     if sys.platform == "win32":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+    log_path: Path | None = app_data_dir() / "ollama-serve.log"
+    log_handle = None
     try:
-        subprocess.Popen(
+        log_handle = log_path.open("w", encoding="utf-8", errors="replace")
+    except OSError:
+        log_path = None
+
+    try:
+        process = subprocess.Popen(
             [executable, "serve"],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log_handle if log_handle is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if log_handle is not None else subprocess.DEVNULL,
             creationflags=creationflags,
             close_fds=True,
         )
@@ -332,6 +510,9 @@ def ensure_server(
             f"Impossible de lancer « ollama serve » :\n{exc}\n\n"
             "Essayez de lancer « ollama serve » dans un terminal pour voir le détail."
         ) from exc
+    finally:
+        if log_handle is not None:
+            log_handle.close()
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -341,11 +522,29 @@ def ensure_server(
             if on_status:
                 on_status("Serveur Ollama prêt.")
             return True
+        exit_code = process.poll()
+        if exit_code is not None:
+            # Laisse une dernière chance à une instance détachée de répondre.
+            for _ in range(8):
+                if is_server_up(host, timeout=0.8):
+                    if on_status:
+                        on_status("Serveur Ollama prêt.")
+                    return True
+                time.sleep(0.25)
+            tail = _read_log_tail(log_path)
+            detail = f"\n\nJournal ({log_path}) :\n{tail}" if tail else ""
+            raise OllamaError(
+                f"« ollama serve » s'est arrêté (code {exit_code}) sans rendre "
+                f"l'API disponible sur {_base(host)}.{detail}"
+            )
         time.sleep(0.5)
 
+    tail = _read_log_tail(log_path)
+    detail = f"\n\nJournal ({log_path}) :\n{tail}" if tail else ""
     raise OllamaError(
-        "Le serveur Ollama n'a pas démarré dans le délai imparti (60 s).\n\n"
-        "Vérifiez qu'aucune autre instance est bloquée, puis lancez "
+        f"Le serveur Ollama n'a pas répondu dans le délai imparti ({int(timeout)} s) "
+        f"sur {_base(host)}.{detail}\n\n"
+        "Vérifiez qu'aucune autre instance n'est bloquée, puis lancez "
         "« ollama serve » dans un terminal pour lire le message d'erreur exact."
     )
 

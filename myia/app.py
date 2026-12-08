@@ -35,6 +35,8 @@ from .history import (
 from .ollama_client import (
     ModelInfo,
     OllamaError,
+    detect_default_ollama,
+    discover_local_models,
     ensure_server,
     is_local_host,
     is_server_up,
@@ -224,6 +226,8 @@ class MyIAApp:
         self.busy = False
         self.server_state = "idle"
         self.models: list[ModelInfo] = []
+        self.server_models: list[ModelInfo] = []
+        self.local_models: list[ModelInfo] = []
         self.files: list[LoadedFile] = []
         self.history: list[dict[str, Any]] = []
         self.display: list[tuple[str, tuple[str, ...]]] = []
@@ -242,6 +246,7 @@ class MyIAApp:
         self._build_ui()
         self._register_dnd()
         self._bind_shortcuts()
+        self._load_local_models()
         self._update_file_summary()
         self._update_chat_title()
 
@@ -451,7 +456,10 @@ class MyIAApp:
 
         tk.Label(
             inner,
-            text="Le nom doit correspondre à « ollama list » (ex. qwen2.5:7b, qwen3.8:27b).",
+            text=(
+                "Modèles détectés automatiquement — choisissez dans la liste "
+                "ou saisissez un nom (ex. qwen3.8:27b)."
+            ),
             font=self.small_font,
             bg=CARD,
             fg=MUTED,
@@ -1053,8 +1061,45 @@ class MyIAApp:
         except tk.TclError:
             pass
 
+    def _load_local_models(self) -> None:
+        """Remplit la liste déroulante depuis les manifestes Ollama locaux.
+
+        La détection fonctionne même si le serveur est arrêté : l'utilisateur
+        voit immédiatement les modèles déjà téléchargés.
+        """
+
+        try:
+            self.local_models = discover_local_models()
+        except Exception:  # noqa: BLE001 - la détection ne doit jamais bloquer l'app
+            self.local_models = []
+        self._refresh_model_choices()
+
+    @staticmethod
+    def _merge_models(*groups: Sequence[ModelInfo]) -> list[ModelInfo]:
+        merged: dict[str, ModelInfo] = {}
+        for group in groups:
+            for model in group or []:
+                key = model.name.strip().lower()
+                if key and key not in merged:
+                    merged[key] = model
+        return sorted(merged.values(), key=lambda item: item.name.lower())
+
+    def _refresh_model_choices(self) -> list[str]:
+        self.models = self._merge_models(self.server_models, self.local_models)
+        names = [model.name for model in self.models]
+        self.model_combo.configure(values=names)
+        current = self.model_var.get().strip()
+        if names and (not current or not model_available(names, current)):
+            if not self._model_user_edited:
+                pick = self._preferred_model(names)
+                self.model_var.set(pick)
+                if pick != self.settings.model:
+                    self.settings.model = pick
+                    self.settings.save()
+        return names
+
     def _startup_check_async(self) -> None:
-        """Au démarrage : détecte une instance Ollama déjà lancée."""
+        """Au démarrage : détecte les modèles locaux et une instance Ollama."""
 
         if self._refreshing:
             return
@@ -1064,7 +1109,14 @@ class MyIAApp:
 
         def work() -> None:
             try:
+                local = discover_local_models()
+                self.queue.put(("local_models", local))
                 if not is_server_up(host):
+                    alternate = detect_default_ollama(host)
+                    if alternate:
+                        models = list_models(alternate)
+                        self.queue.put(("host_autodetected", alternate, models))
+                        return
                     self.queue.put(("startup_idle",))
                     return
                 models = list_models(host)
@@ -1089,15 +1141,22 @@ class MyIAApp:
 
         def work() -> None:
             try:
+                local = discover_local_models()
+                self.queue.put(("local_models", local))
                 if not is_server_up(host):
-                    self.queue.put(("models_clear",))
-                    self.queue.put(
-                        (
-                            "connection",
-                            "idle",
-                            "Arrêté — cliquez sur « Démarrer Qwen / Ollama ».",
-                        )
+                    alternate = detect_default_ollama(host)
+                    if alternate:
+                        models = list_models(alternate)
+                        self.queue.put(("host_autodetected", alternate, models))
+                        return
+                    count = len(local)
+                    detail = (
+                        f"Arrêté — {count} modèle(s) local(aux) détecté(s). "
+                        "Cliquez sur « Démarrer Qwen / Ollama »."
+                        if count
+                        else "Arrêté — cliquez sur « Démarrer Qwen / Ollama »."
                     )
+                    self.queue.put(("connection", "idle", detail))
                     return
                 models = list_models(host)
                 self.queue.put(("models", models, ""))
@@ -1304,6 +1363,11 @@ class MyIAApp:
 
         def work() -> None:
             try:
+                alternate = detect_default_ollama(host)
+                if alternate:
+                    models = list_models(alternate)
+                    self.queue.put(("host_autodetected", alternate, models))
+                    return
                 ensure_server(
                     host,
                     lambda text: self.queue.put(("status", text)),
@@ -1359,9 +1423,8 @@ class MyIAApp:
         threading.Thread(target=work, daemon=True).start()
 
     def _apply_models(self, models: list[ModelInfo], error: str) -> None:
-        self.models = list(models or [])
-        names = [model.name for model in self.models]
-        self.model_combo.configure(values=names)
+        self.server_models = list(models or [])
+        names = self._refresh_model_choices()
 
         if error:
             self._set_status(error, "error")
@@ -2143,18 +2206,42 @@ class MyIAApp:
         elif kind == "connection":
             self._set_connection(message[1], message[2] if len(message) > 2 else None)
         elif kind == "startup_idle":
-            self.models = []
-            self.model_combo.configure(values=[])
-            self._set_connection(
-                "idle", "Ollama n'est pas démarré — cliquez sur « Démarrer Qwen / Ollama »."
-            )
+            self.server_models = []
+            names = self._refresh_model_choices()
+            if names:
+                self._set_connection(
+                    "idle",
+                    f"Ollama arrêté — {len(names)} modèle(s) local(aux) détecté(s). "
+                    "Cliquez sur « Démarrer Qwen / Ollama ».",
+                )
+            else:
+                self._set_connection(
+                    "idle", "Ollama n'est pas démarré — cliquez sur « Démarrer Qwen / Ollama »."
+                )
         elif kind == "startup_running":
             self._handle_existing_server(list(message[1]))
+        elif kind == "local_models":
+            self.local_models = list(message[1])
+            self._refresh_model_choices()
+        elif kind == "host_autodetected":
+            new_host = str(message[1])
+            models = list(message[2] or [])
+            old_host = self.settings.host
+            self.settings.host = new_host
+            self.settings.save()
+            if self._starting:
+                self._starting = False
+                self.start_btn.configure(state="normal")
+            self._log_system(
+                f"Ollama détecté sur {new_host} ; l'ancienne adresse {old_host} "
+                "ne répondait pas. La configuration a été corrigée automatiquement."
+            )
+            self._handle_existing_server(models)
         elif kind == "models":
             self._apply_models(message[1], message[2])
         elif kind == "models_clear":
-            self.models = []
-            self.model_combo.configure(values=[])
+            self.server_models = []
+            self._refresh_model_choices()
         elif kind == "refresh_done":
             self._refreshing = False
             self.refresh_btn.configure(state="normal")

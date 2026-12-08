@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from myia.config import DEFAULT_MODEL, Settings
 from myia.file_loader import FileLoadError, read_file, truncate_middle
 from myia.history import Conversation, ConversationStore, title_from_text
-from myia.ollama_client import model_available, parse_netstat_listeners
+from myia.ollama_client import (
+    discover_local_models,
+    manifest_model_name,
+    model_available,
+    parse_netstat_listeners,
+)
 
 
 class FileLoaderTests(unittest.TestCase):
@@ -65,6 +72,51 @@ class ModelAvailabilityTests(unittest.TestCase):
 
     def test_no_tag_needs_latest(self) -> None:
         self.assertFalse(model_available(["qwen2.5:7b"], "qwen2.5"))
+
+
+class LocalModelDiscoveryTests(unittest.TestCase):
+    def test_manifest_model_name(self) -> None:
+        self.assertEqual(
+            manifest_model_name("registry.ollama.ai/library/qwen3.8/27b"),
+            "qwen3.8:27b",
+        )
+        self.assertEqual(
+            manifest_model_name("registry.ollama.ai\\library\\llama3.2\\latest"),
+            "llama3.2:latest",
+        )
+        self.assertEqual(
+            manifest_model_name("example.com/team/model/v2"),
+            "team/model:v2",
+        )
+        self.assertIsNone(manifest_model_name("registry.ollama.ai/library/onlyname"))
+        self.assertIsNone(manifest_model_name(""))
+
+    def test_discovers_models_without_server(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = (
+                root
+                / "manifests"
+                / "registry.ollama.ai"
+                / "library"
+                / "qwen2.5"
+                / "7b"
+            )
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "layers": [{"size": 100}, {"size": 200}],
+                        "config": {"size": 50},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch("myia.ollama_client._models_roots", return_value=[root]):
+                models = discover_local_models()
+            found = {model.name: model for model in models}
+            self.assertIn("qwen2.5:7b", found)
+            self.assertEqual(found["qwen2.5:7b"].size, 350)
 
 
 class SettingsTests(unittest.TestCase):

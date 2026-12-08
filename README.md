@@ -9,7 +9,7 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
 > restent sur la machine (`http://127.0.0.1:11434`).
 
 > **Validé sur** Windows 11 · Python 3.12.10 · PyInstaller 6.22.3 · tkinterdnd2 0.7.0
-> (20 tests unitaires, smoke test de l'interface clair/sombre, historique local,
+> (22 tests unitaires, smoke test de l'interface clair/sombre, historique local,
 > dialogue de démarrage, arrêt/relance réelle d'Ollama, build et lancement de l'exe).
 
 ---
@@ -48,9 +48,15 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
   avec leur contexte.
 - **Mode nuit** : bouton *Mode nuit / Mode clair* (ou `Ctrl+D`), palette complète
   appliquée à l'interface et mémorisée dans la configuration.
-- **Sélection du modèle** : liste déroulante éditable alimentée par `ollama list`,
-  avec modèle par défaut configurable. Si le modèle configuré est absent et qu'un
-  modèle Qwen est installé, il est sélectionné automatiquement.
+- **Sélection du modèle** : liste déroulante alimentée automatiquement par les
+  manifestes Ollama locaux (même serveur arrêté) puis par `ollama list`. Si le
+  modèle configuré est absent et qu'un modèle Qwen est installé, il est
+  sélectionné automatiquement ; l'utilisateur n'a rien à saisir. En cas de
+  plusieurs modèles, un simple clic dans la liste suffit.
+- **Démarrage d'Ollama robuste** : si l'adresse configurée ne répond plus mais
+  qu'Ollama écoute sur `http://127.0.0.1:11434`, myIA corrige automatiquement le
+  port. Un port occupé par un autre programme est signalé avec le PID, et le
+  journal `%APPDATA%\myIA\ollama-serve.log` aide à diagnostiquer un échec.
 - **Téléchargement d'un modèle** : bouton *Télécharger le modèle* (`/api/pull`)
   avec progression dans la barre de statut.
 - **Chat en streaming** : `/api/chat` en streaming, exécuté dans un thread dédié,
@@ -158,11 +164,14 @@ python -m unittest discover -s tests -v
 
 ## Utilisation
 
-1. **Démarrer** : cliquez sur **Démarrer Qwen / Ollama**. L'indicateur passe à
-   *Prêt / Connecté* et la liste des modèles se remplit. Si le serveur tourne déjà,
-   l'app le détecte et demande s'il faut l'utiliser tel quel ou l'arrêter/relancer.
-2. **Choisir le modèle** : sélectionnez-le dans la liste ou tapez son nom exact
-   (ex. `qwen2.5:7b`). Le choix est mémorisé.
+1. **Démarrer** : les modèles déjà téléchargés apparaissent immédiatement dans la
+   liste déroulante, même avant le démarrage d'Ollama. Cliquez sur **Démarrer Qwen /
+   Ollama** : l'indicateur passe à *Prêt / Connecté* et la liste est actualisée. Si
+   le serveur tourne déjà, l'app le détecte et demande s'il faut l'utiliser tel quel
+   ou l'arrêter/relancer.
+2. **Choisir le modèle** : sélectionnez-le dans la liste déroulante. Le modèle
+   configuré est restauré au lancement ; s'il a disparu, myIA choisit
+   automatiquement un modèle Qwen installé. Le choix est mémorisé.
 3. **Discuter** : saisissez un message puis `Ctrl+Entrée` (ou *Envoyer*).
    La réponse s'affiche en streaming ; *Stop* / `Échap` interrompt.
 4. **Joindre des fichiers** : glissez-les sur la fenêtre (ou cliquez sur la zone
@@ -176,8 +185,9 @@ python -m unittest discover -s tests -v
    vous pouvez la renommer ou la supprimer.
 7. **Changer d'apparence** : bouton *Mode nuit* (`Ctrl+D`). Le choix est conservé
    au prochain lancement.
-8. **Télécharger un modèle** : tapez son nom puis *Télécharger le modèle*
-   (nécessite un serveur Ollama démarré et une connexion Internet).
+8. **Télécharger un modèle** : saisissez son nom puis *Télécharger le modèle*
+   (nécessite un serveur Ollama démarré et une connexion Internet). Le modèle
+   rejoint ensuite automatiquement la liste déroulante.
 
 ### Raccourcis
 
@@ -217,8 +227,8 @@ fermeture de l'application).
 
 | Clé | Rôle |
 |---|---|
-| `model` | modèle par défaut (nom exact `ollama list`) |
-| `host` | URL de l'API Ollama (locale par défaut) |
+| `model` | modèle par défaut (nom exact `ollama list`, sélectionnable dans la liste) |
+| `host` | URL de l'API Ollama (locale par défaut ; corrigée automatiquement si le port local est erroné) |
 | `temperature` | créativité, 0 → 2 |
 | `num_ctx` | taille de contexte du modèle (tokens) |
 | `max_file_chars` | troncature appliquée à **chaque** fichier |
@@ -340,10 +350,11 @@ Remplacez-la si vous souhaitez personnaliser l'apparence de l'exécutable.
 | Antivirus / SmartScreen bloque l'exe | Faux positifs fréquents avec PyInstaller. `upx=False` est déjà réglé. Ajoutez une exclusion, signez le binaire (certificat de code) pour la diffusion. |
 | `Failed to execute script 'main'` | Lancez l'exe depuis un terminal (`.\dist\myIA.exe`) pour voir l'erreur, ou consultez le journal. Rebuild avec `--clean`. |
 | L'exe ne trouve pas Ollama | Ollama n'est pas embarqué (volontairement). Installez-le ; l'app cherche `ollama.exe` dans le `PATH`, `%LOCALAPPDATA%\Programs\Ollama` et `C:\Program Files\Ollama`. |
-| `ollama serve` échoue / port occupé | Une instance tourne déjà : myIA la détecte au démarrage et propose de l'utiliser ou de l'arrêter/relancer. Si un **autre** programme occupe le port 11434, l'app refuse de le tuer et affiche son PID. |
+| `ollama serve` échoue / port occupé | Une instance tourne déjà : myIA la détecte au démarrage et propose de l'utiliser ou de l'arrêter/relancer. Si un **autre** programme occupe le port 11434, l'app refuse de le tuer et affiche son PID. Consultez aussi `%APPDATA%\myIA\ollama-serve.log`. |
+| Les modèles n'apparaissent pas | myIA lit `%USERPROFILE%\.ollama\models\manifests` (ou `%OLLAMA_MODELS%`) : vérifiez que le modèle est bien téléchargé (`ollama list`). Après un téléchargement, cliquez sur *Actualiser* (`F5`). |
 | Historique introuvable / illisible | Vérifiez `%APPDATA%\myIA\conversations` (droits d'écriture, antivirus). Un fichier JSON corrompu est ignoré sans cacher les autres conversations. |
 | Mode nuit partiellement clair | Les thèmes natifs Windows (`vista`) peuvent ignorer certaines couleurs ttk ; myIA bascule sur `clam` en mode sombre. Fermez puis relancez si un élément reste mal stylé. |
-| Le modèle est introuvable | Le nom doit être exact (`qwen2.5:7b`, pas `qwen2.5` si seul `:7b` est installé). Le bouton *Télécharger le modèle* ou `ollama pull …` corrige. |
+| Le modèle est introuvable | Choisissez-le dans la liste déroulante (les modèles installés sont détectés automatiquement). Si le nom a été saisi à la main, il doit être exact (`qwen2.5:7b`, pas `qwen2.5` si seul `:7b` est installé). Le bouton *Télécharger le modèle* ou `ollama pull …` corrige. |
 | Réponses tronquées / lentes | Contexte trop grand ou modèle trop gros pour la machine. Réduisez `num_ctx`, `max_total_context_chars`, ou utilisez un modèle 3B/7B. |
 | `python` ouvre le Microsoft Store | Alias Store : installez Python depuis python.org et désactivez l'alias dans *Paramètres → Applications → Alias d'exécution*. |
 | Tkinter absent | Réinstallez Python en cochant *tcl/tk*. Test : `python -m tkinter`. |
