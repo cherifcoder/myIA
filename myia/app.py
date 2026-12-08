@@ -258,6 +258,7 @@ class MyIAApp:
         )
         self.root.after(self.POLL_MS, self._poll_queue)
         self.root.after(250, self._startup_check_async)
+        self.root.after(700, self._focus_input)
 
     # ------------------------------------------------------------------
     # Construction de l'interface
@@ -421,9 +422,12 @@ class MyIAApp:
         self.conn_label.pack(side="right")
 
         self._build_toolbar()
-        self._build_main_area()
-        self._build_input_area()
+        # Les zones fixes (saisie + statut) sont packées avant la zone
+        # principale : sinon, sur un écran peu haut, la conversation extensible
+        # peut repousser le champ de saisie hors de la fenêtre.
         self._build_status_bar()
+        self._build_input_area()
+        self._build_main_area()
 
     def _build_toolbar(self) -> None:
         toolbar = tk.Frame(self.root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
@@ -606,7 +610,7 @@ class MyIAApp:
 
     def _build_input_area(self) -> None:
         input_card = tk.Frame(self.root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        input_card.pack(fill="x", padx=22, pady=(10, 8))
+        input_card.pack(side="bottom", fill="x", padx=22, pady=(10, 8))
         input_card.columnconfigure(0, weight=1)
 
         top = tk.Frame(input_card, bg=CARD)
@@ -674,7 +678,7 @@ class MyIAApp:
 
     def _build_status_bar(self) -> None:
         status = tk.Frame(self.root, bg=BG)
-        status.pack(fill="x", padx=24, pady=(0, 10))
+        status.pack(side="bottom", fill="x", padx=24, pady=(0, 10))
         self.status_label = tk.Label(
             status, text="Prêt.", font=self.small_font, bg=BG, fg=MUTED, anchor="w"
         )
@@ -789,6 +793,7 @@ class MyIAApp:
         self._set_send_enabled(not self.busy)
         if self.busy:
             self.stop_btn.configure(state="normal")
+        self.root.after(80, self._focus_input)
 
     # ------------------------------------------------------------------
     # Glisser-déposer et fichiers
@@ -1061,6 +1066,15 @@ class MyIAApp:
         except tk.TclError:
             pass
 
+    def _focus_input(self) -> None:
+        """Place le curseur dans la zone de saisie dès que la fenêtre est prête."""
+
+        try:
+            if self.input_text.winfo_exists() and self.input_text.winfo_ismapped():
+                self.input_text.focus_set()
+        except tk.TclError:
+            pass
+
     def _load_local_models(self) -> None:
         """Remplit la liste déroulante depuis les manifestes Ollama locaux.
 
@@ -1221,6 +1235,7 @@ class MyIAApp:
                 "Utilisez « Télécharger le modèle ».",
                 "error",
             )
+        self.root.after(120, self._focus_input)
 
     def _ask_existing_server(self, models: list[ModelInfo]) -> str:
         """Demande à l'utilisateur s'il faut réutiliser ou relancer l'instance."""
@@ -1621,6 +1636,7 @@ class MyIAApp:
             "Nouvelle conversation. L'historique précédent reste accessible via « Historique »."
         )
         self._set_status("Nouvelle conversation.", "idle")
+        self.root.after(80, self._focus_input)
 
     def _set_send_enabled(self, enabled: bool) -> None:
         self.send_btn.configure(
@@ -2136,6 +2152,7 @@ class MyIAApp:
             f"({conversation.message_count} message(s)).",
             "ready",
         )
+        self.root.after(80, self._focus_input)
 
     def _render_conversation(self, conversation: Conversation) -> None:
         self.display.clear()
@@ -2218,6 +2235,7 @@ class MyIAApp:
                 self._set_connection(
                     "idle", "Ollama n'est pas démarré — cliquez sur « Démarrer Qwen / Ollama »."
                 )
+            self.root.after(120, self._focus_input)
         elif kind == "startup_running":
             self._handle_existing_server(list(message[1]))
         elif kind == "local_models":
