@@ -8,7 +8,8 @@ from pathlib import Path
 
 from myia.config import DEFAULT_MODEL, Settings
 from myia.file_loader import FileLoadError, read_file, truncate_middle
-from myia.ollama_client import model_available
+from myia.history import Conversation, ConversationStore, title_from_text
+from myia.ollama_client import model_available, parse_netstat_listeners
 
 
 class FileLoaderTests(unittest.TestCase):
@@ -91,6 +92,108 @@ class SettingsTests(unittest.TestCase):
             self.assertLessEqual(loaded.temperature, 2.0)
             self.assertGreaterEqual(loaded.num_ctx, 2048)
             self.assertEqual(loaded.model, DEFAULT_MODEL)
+
+    def test_theme_and_startup_policy_are_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                '{"theme": "neon", "startup_policy": "explode"}', encoding="utf-8"
+            )
+            loaded = Settings.load(path)
+            self.assertEqual(loaded.theme, "light")
+            self.assertEqual(loaded.startup_policy, "ask")
+
+    def test_utf8_bom_config_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                '{"model": "qwen2.5:7b", "theme": "dark"}',
+                encoding="utf-8-sig",
+            )
+            loaded = Settings.load(path)
+            self.assertEqual(loaded.model, "qwen2.5:7b")
+            self.assertEqual(loaded.theme, "dark")
+
+    def test_dark_theme_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            Settings(theme="dark", startup_policy="use").save(path)
+            loaded = Settings.load(path)
+            self.assertEqual(loaded.theme, "dark")
+            self.assertEqual(loaded.startup_policy, "use")
+
+
+class ConversationStoreTests(unittest.TestCase):
+    def test_roundtrip_list_and_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ConversationStore(Path(tmp) / "conversations")
+            conversation = Conversation.new("qwen2.5:7b")
+            conversation.title = title_from_text("Explique ce fichier CSV")
+            conversation.messages = [
+                {"role": "user", "content": "Explique ce fichier CSV", "time": "10:00"},
+                {
+                    "role": "assistant",
+                    "content": "Il contient trois colonnes.",
+                    "time": "10:01",
+                    "elapsed": 1.5,
+                },
+            ]
+            conversation.files = [
+                {
+                    "path": "C:/tmp/data.csv",
+                    "name": "data.csv",
+                    "size": 42,
+                    "kind": "CSV",
+                    "text": "a,b\n1,2",
+                    "truncated": False,
+                    "note": "",
+                }
+            ]
+            store.save(conversation)
+
+            items = store.list()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].id, conversation.id)
+            self.assertEqual(items[0].message_count, 2)
+            self.assertEqual(items[0].title, "Explique ce fichier CSV")
+
+            loaded = store.load(conversation.id)
+            self.assertEqual(len(loaded.messages), 2)
+            self.assertEqual(loaded.messages[1]["elapsed"], 1.5)
+            self.assertEqual(loaded.files[0]["name"], "data.csv")
+
+            store.delete(conversation.id)
+            self.assertEqual(store.list(), [])
+
+    def test_corrupt_file_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ConversationStore(Path(tmp) / "conversations")
+            (store.directory / "0123456789abcdef0123456789abcdef.json").write_text(
+                "pas du json", encoding="utf-8"
+            )
+            self.assertEqual(store.list(), [])
+
+    def test_title_from_text(self) -> None:
+        self.assertEqual(title_from_text("  Bonjour   tout le monde  "), "Bonjour tout le monde")
+        self.assertEqual(title_from_text(""), "Nouvelle conversation")
+        self.assertTrue(title_from_text("A" * 200).endswith("…"))
+
+
+class NetstatParsingTests(unittest.TestCase):
+    def test_finds_only_listeners_on_requested_port(self) -> None:
+        sample = """
+  TCP    127.0.0.1:11434        0.0.0.0:0              LISTENING       15876
+  TCP    127.0.0.1:11434        127.0.0.1:54321        ESTABLISHED     15876
+  TCP    [::1]:11434            [::]:0                 LISTENING       15876
+  TCP    127.0.0.1:11435        0.0.0.0:0              LISTENING       4242
+"""
+        self.assertEqual(parse_netstat_listeners(sample, 11434), [15876])
+        self.assertEqual(parse_netstat_listeners(sample, 11435), [4242])
+        self.assertEqual(parse_netstat_listeners("", 11434), [])
+
+    def test_ignores_garbage(self) -> None:
+        sample = "  TCP    pas:un:port    0.0.0.0:0    LISTENING    x\n"
+        self.assertEqual(parse_netstat_listeners(sample, 11434), [])
 
 
 if __name__ == "__main__":

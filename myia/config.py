@@ -15,6 +15,10 @@ from pathlib import Path
 APP_NAME = "myIA"
 DEFAULT_HOST = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "qwen2.5:7b"
+DEFAULT_THEME = "light"
+DEFAULT_STARTUP_POLICY = "ask"
+THEMES = ("light", "dark")
+STARTUP_POLICIES = ("ask", "use", "restart")
 
 DEFAULT_SYSTEM_PROMPT = (
     "Tu es myIA, un assistant technique local qui fonctionne entièrement hors ligne. "
@@ -59,6 +63,8 @@ class Settings:
     max_total_context_chars: int = 16_000
     max_history_messages: int = 16
     max_history_chars: int = 8_000
+    theme: str = DEFAULT_THEME
+    startup_policy: str = DEFAULT_STARTUP_POLICY
 
     @classmethod
     def load(cls, path: Path | str | None = None) -> "Settings":
@@ -67,7 +73,7 @@ class Settings:
         target = Path(path) if path is not None else CONFIG_PATH
         settings = cls()
         try:
-            raw = json.loads(target.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return settings
         if not isinstance(raw, dict):
@@ -107,6 +113,10 @@ class Settings:
         if not settings.host.strip():
             settings.host = DEFAULT_HOST
         settings.host = settings.host.rstrip("/")
+        if settings.theme not in THEMES:
+            settings.theme = DEFAULT_THEME
+        if settings.startup_policy not in STARTUP_POLICIES:
+            settings.startup_policy = DEFAULT_STARTUP_POLICY
         return settings
 
     def save(self, path: Path | str | None = None) -> None:

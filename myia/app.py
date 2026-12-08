@@ -13,9 +13,10 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Sequence
 
+from . import __version__
 from .config import Settings
 from .file_loader import (
     SUPPORTED_EXTENSIONS,
@@ -24,14 +25,23 @@ from .file_loader import (
     format_files_for_prompt,
     read_file,
 )
+from .history import (
+    Conversation,
+    ConversationStore,
+    HistoryError,
+    format_local,
+    title_from_text,
+)
 from .ollama_client import (
     ModelInfo,
     OllamaError,
     ensure_server,
+    is_local_host,
     is_server_up,
     list_models,
     model_available,
     pull_model,
+    restart_server,
     stream_chat,
 )
 
@@ -47,26 +57,129 @@ except Exception:  # noqa: BLE001 - dépend de l'environnement d'exécution
 
 APP_TITLE = "myIA — Assistant local Qwen / Ollama"
 
-BG = "#f3f4f6"
-CARD = "#ffffff"
-BORDER = "#e2e8f0"
-TEXT = "#111827"
-MUTED = "#6b7280"
-ACCENT = "#2563eb"
-ACCENT_DARK = "#1d4ed8"
-OK = "#16a34a"
-WARN = "#d97706"
-DANGER = "#dc2626"
-IDLE = "#94a3b8"
-
-STATUS_COLORS = {
-    "idle": IDLE,
-    "starting": WARN,
-    "ready": OK,
-    "busy": ACCENT,
-    "error": DANGER,
-    "info": MUTED,
+# ----------------------------------------------------------------------
+# Palettes de couleurs (thème clair / mode nuit)
+# ----------------------------------------------------------------------
+PALETTES: dict[str, dict[str, str]] = {
+    "light": {
+        "BG": "#f3f4f6",
+        "CARD": "#ffffff",
+        "BORDER": "#e2e8f0",
+        "TEXT": "#111827",
+        "TEXT_SOFT": "#374151",
+        "MUTED": "#6b7280",
+        "TITLE": "#0f172a",
+        "ACCENT": "#2563eb",
+        "ACCENT_DARK": "#1d4ed8",
+        "ACCENT_DISABLED": "#93c5fd",
+        "OK": "#16a34a",
+        "WARN": "#d97706",
+        "DANGER": "#dc2626",
+        "IDLE": "#94a3b8",
+        "SUBTLE": "#f8fafc",
+        "SUBTLE_FG": "#64748b",
+        "DROP_WARN": "#b45309",
+        "INPUT_BORDER": "#d1d5db",
+        "INPUT_FOCUS": "#93c5fd",
+        "SELECT_BG": "#bfdbfe",
+        "SELECT_FG": "#0f172a",
+        "GHOST_BG": "#f1f5f9",
+        "GHOST_FG": "#1f2937",
+        "GHOST_ACTIVE_BG": "#e2e8f0",
+        "GHOST_ACTIVE_FG": "#111827",
+        "BTN_DISABLED_FG": "#9ca3af",
+        "STOP_BG": "#e5e7eb",
+        "STOP_FG": "#374151",
+        "STOP_DISABLED_FG": "#9ca3af",
+        "STOP_ACTIVE_BG": "#d1d5db",
+        "STOP_ACTIVE_FG": "#111827",
+        "TAG_USER": "#1d4ed8",
+        "TAG_ASSISTANT": "#047857",
+        "TAG_SYSTEM": "#6b7280",
+        "TAG_ERROR": "#b91c1c",
+        "TAG_META": "#9ca3af",
+        "TREE_ODD": "#f8fafc",
+        "PREVIEW_BG": "#f8fafc",
+        "COMBO_SELECT_BG": "#e2e8f0",
+        "COMBO_SELECT_FG": "#111827",
+    },
+    "dark": {
+        "BG": "#0b1220",
+        "CARD": "#111827",
+        "BORDER": "#334155",
+        "TEXT": "#e5e7eb",
+        "TEXT_SOFT": "#cbd5e1",
+        "MUTED": "#94a3b8",
+        "TITLE": "#f8fafc",
+        "ACCENT": "#3b82f6",
+        "ACCENT_DARK": "#2563eb",
+        "ACCENT_DISABLED": "#1e3a8a",
+        "OK": "#22c55e",
+        "WARN": "#f59e0b",
+        "DANGER": "#f87171",
+        "IDLE": "#64748b",
+        "SUBTLE": "#162033",
+        "SUBTLE_FG": "#94a3b8",
+        "DROP_WARN": "#fbbf24",
+        "INPUT_BORDER": "#475569",
+        "INPUT_FOCUS": "#3b82f6",
+        "SELECT_BG": "#1e40af",
+        "SELECT_FG": "#f8fafc",
+        "GHOST_BG": "#1f2937",
+        "GHOST_FG": "#e5e7eb",
+        "GHOST_ACTIVE_BG": "#374151",
+        "GHOST_ACTIVE_FG": "#f9fafb",
+        "BTN_DISABLED_FG": "#64748b",
+        "STOP_BG": "#1f2937",
+        "STOP_FG": "#e5e7eb",
+        "STOP_DISABLED_FG": "#64748b",
+        "STOP_ACTIVE_BG": "#374151",
+        "STOP_ACTIVE_FG": "#f9fafb",
+        "TAG_USER": "#60a5fa",
+        "TAG_ASSISTANT": "#34d399",
+        "TAG_SYSTEM": "#94a3b8",
+        "TAG_ERROR": "#f87171",
+        "TAG_META": "#64748b",
+        "TREE_ODD": "#172033",
+        "PREVIEW_BG": "#0b1220",
+        "COMBO_SELECT_BG": "#1e40af",
+        "COMBO_SELECT_FG": "#f8fafc",
+    },
 }
+
+# Valeurs par défaut (thème clair) ; ``apply_palette`` met à jour ces globales.
+BG = CARD = BORDER = TEXT = TEXT_SOFT = MUTED = TITLE = ""
+ACCENT = ACCENT_DARK = ACCENT_DISABLED = ""
+OK = WARN = DANGER = IDLE = ""
+SUBTLE = SUBTLE_FG = DROP_WARN = INPUT_BORDER = INPUT_FOCUS = ""
+SELECT_BG = SELECT_FG = ""
+GHOST_BG = GHOST_FG = GHOST_ACTIVE_BG = GHOST_ACTIVE_FG = BTN_DISABLED_FG = ""
+STOP_BG = STOP_FG = STOP_DISABLED_FG = STOP_ACTIVE_BG = STOP_ACTIVE_FG = ""
+TAG_USER = TAG_ASSISTANT = TAG_SYSTEM = TAG_ERROR = TAG_META = ""
+TREE_ODD = PREVIEW_BG = COMBO_SELECT_BG = COMBO_SELECT_FG = ""
+
+STATUS_COLORS: dict[str, str] = {}
+
+
+def apply_palette(name: str) -> str:
+    """Active une palette et met à jour les couleurs globales utilisées par l'UI."""
+
+    chosen = name if name in PALETTES else "light"
+    globals().update(PALETTES[chosen])
+    STATUS_COLORS.update(
+        {
+            "idle": IDLE,
+            "starting": WARN,
+            "ready": OK,
+            "busy": ACCENT,
+            "error": DANGER,
+            "info": MUTED,
+        }
+    )
+    return chosen
+
+
+apply_palette("light")
 
 MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
 
@@ -87,11 +200,20 @@ class MyIAApp:
 
     POLL_MS = 60
     MAX_POLL_PER_TICK = 800
+    MAX_DISPLAY_BLOCKS = 4000
 
     def __init__(self, root: tk.Tk, dnd_enabled: bool) -> None:
         self.root = root
         self.dnd_enabled = bool(dnd_enabled and _HAS_DND)
         self.settings = Settings.load()
+        self.settings.theme = apply_palette(self.settings.theme)
+
+        try:
+            self.store: ConversationStore | None = ConversationStore()
+            self._history_error = ""
+        except HistoryError as exc:
+            self.store = None
+            self._history_error = str(exc)
 
         self.queue: "queue.Queue[tuple[Any, ...]]" = queue.Queue()
         self.worker: threading.Thread | None = None
@@ -103,13 +225,16 @@ class MyIAApp:
         self.server_state = "idle"
         self.models: list[ModelInfo] = []
         self.files: list[LoadedFile] = []
-        self.history: list[dict[str, str]] = []
+        self.history: list[dict[str, Any]] = []
+        self.display: list[tuple[str, tuple[str, ...]]] = []
+        self.current_conversation: Conversation | None = None
         self._refreshing = False
         self._starting = False
         self._pulling = False
         self._loading = False
         self._model_user_edited = False
         self._pending_file_errors: list[str] = []
+        self._status_kind = "info"
 
         self._configure_window()
         self._build_fonts()
@@ -118,14 +243,16 @@ class MyIAApp:
         self._register_dnd()
         self._bind_shortcuts()
         self._update_file_summary()
+        self._update_chat_title()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._set_connection("idle", "Vérification d'Ollama…")
         self._log_system(
-            "myIA v1.0 — assistant local Qwen via Ollama. Aucune donnée ne quitte la machine."
+            f"myIA v{__version__} — assistant local Qwen via Ollama. Aucune donnée ne quitte la machine. "
+            "Les conversations sont conservées localement."
         )
         self.root.after(self.POLL_MS, self._poll_queue)
-        self.root.after(250, self._refresh_models_async)
+        self.root.after(250, self._startup_check_async)
 
     # ------------------------------------------------------------------
     # Construction de l'interface
@@ -150,6 +277,7 @@ class MyIAApp:
             if "Cascadia Mono" in families
             else ("Consolas" if "Consolas" in families else "Courier New")
         )
+        self.font_family = ui
         self.ui_font = tkfont.Font(family=ui, size=10)
         self.ui_bold = tkfont.Font(family=ui, size=10, weight="bold")
         self.small_font = tkfont.Font(family=ui, size=9)
@@ -162,23 +290,105 @@ class MyIAApp:
 
     def _build_style(self) -> None:
         style = ttk.Style(self.root)
-        if "vista" in style.theme_names():
+        # Liste déroulante du Combobox : sans ces options, elle reste blanche en mode nuit.
+        for pattern, value in (
+            ("*TCombobox*Listbox.background", SUBTLE),
+            ("*TCombobox*Listbox.foreground", TEXT),
+            ("*TCombobox*Listbox.selectBackground", SELECT_BG),
+            ("*TCombobox*Listbox.selectForeground", SELECT_FG),
+        ):
             try:
-                style.theme_use("vista")
+                self.root.option_add(pattern, value)
             except tk.TclError:
                 pass
-        style.configure("TButton", font=("Segoe UI", 9), padding=(10, 4))
+
+        themes = style.theme_names()
+        wanted = "clam"
+        if self.settings.theme == "light" and "vista" in themes:
+            wanted = "vista"
+        try:
+            style.theme_use(wanted)
+        except tk.TclError:
+            pass
+
+        style.configure(
+            "TButton",
+            font=(self.font_family, 9),
+            padding=(10, 4),
+            background=GHOST_BG,
+            foreground=GHOST_FG,
+            bordercolor=BORDER,
+            lightcolor=GHOST_BG,
+            darkcolor=GHOST_BG,
+            arrowcolor=TEXT,
+        )
+        style.map(
+            "TButton",
+            background=[("active", GHOST_ACTIVE_BG), ("pressed", GHOST_ACTIVE_BG)],
+            foreground=[("disabled", BTN_DISABLED_FG)],
+        )
+        style.configure(
+            "TCombobox",
+            padding=(6, 3),
+            fieldbackground=SUBTLE,
+            background=GHOST_BG,
+            foreground=TEXT,
+            arrowcolor=TEXT,
+            bordercolor=BORDER,
+            selectbackground=COMBO_SELECT_BG,
+            selectforeground=COMBO_SELECT_FG,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", SUBTLE)],
+            foreground=[("readonly", TEXT)],
+            selectbackground=[("readonly", COMBO_SELECT_BG)],
+            selectforeground=[("readonly", COMBO_SELECT_FG)],
+        )
         style.configure(
             "Treeview",
-            font=("Segoe UI", 9),
+            font=(self.font_family, 9),
             rowheight=24,
             background=CARD,
             fieldbackground=CARD,
+            foreground=TEXT,
             borderwidth=0,
+            bordercolor=BORDER,
+            lightcolor=CARD,
+            darkcolor=CARD,
         )
-        style.configure("Treeview.Heading", font=("Segoe UI Semibold", 9))
-        style.configure("TCombobox", padding=(6, 3))
-        style.configure("TScrollbar", arrowsize=14)
+        style.map(
+            "Treeview",
+            background=[("selected", SELECT_BG)],
+            foreground=[("selected", SELECT_FG)],
+        )
+        style.configure(
+            "Treeview.Heading",
+            font=(self.font_family, 9, "bold"),
+            background=GHOST_BG,
+            foreground=TEXT,
+            bordercolor=BORDER,
+            lightcolor=GHOST_BG,
+            darkcolor=GHOST_BG,
+            relief="flat",
+        )
+        style.map("Treeview.Heading", background=[("active", GHOST_ACTIVE_BG)])
+        style.configure(
+            "TScrollbar",
+            arrowsize=14,
+            background=GHOST_BG,
+            troughcolor=BG,
+            bordercolor=BORDER,
+            arrowcolor=TEXT,
+            lightcolor=GHOST_BG,
+            darkcolor=GHOST_BG,
+        )
+        style.map("TScrollbar", background=[("active", GHOST_ACTIVE_BG)])
+        style.configure("TPanedwindow", background=BG)
+        try:
+            style.configure("Sash", background=BORDER, gripcount=0)
+        except tk.TclError:
+            pass
 
     def _build_ui(self) -> None:
         header = tk.Frame(self.root, bg=BG)
@@ -187,7 +397,7 @@ class MyIAApp:
 
         title_box = tk.Frame(header, bg=BG)
         title_box.grid(row=0, column=0, sticky="w")
-        tk.Label(title_box, text="myIA", font=self.title_font, bg=BG, fg="#0f172a").pack(anchor="w")
+        tk.Label(title_box, text="myIA", font=self.title_font, bg=BG, fg=TITLE).pack(anchor="w")
         tk.Label(
             title_box,
             text="Assistant local · Ollama + Qwen · aucune donnée ne quitte la machine",
@@ -196,8 +406,14 @@ class MyIAApp:
             fg=MUTED,
         ).pack(anchor="w", pady=(2, 0))
 
-        self.conn_label = tk.Label(header, text="● Arrêté", font=self.ui_bold, bg=BG, fg=IDLE)
-        self.conn_label.grid(row=0, column=1, sticky="e")
+        right_box = tk.Frame(header, bg=BG)
+        right_box.grid(row=0, column=1, sticky="e")
+        self.theme_btn = self._ghost_button(
+            right_box, self._theme_button_text(), self._toggle_theme
+        )
+        self.theme_btn.pack(side="right", padx=(10, 0))
+        self.conn_label = tk.Label(right_box, text="● Arrêté", font=self.ui_bold, bg=BG, fg=IDLE)
+        self.conn_label.pack(side="right")
 
         self._build_toolbar()
         self._build_main_area()
@@ -256,10 +472,22 @@ class MyIAApp:
         tk.Label(chat_head, text="Conversation", font=self.section_font, bg=CARD, fg=TEXT).pack(
             side="left"
         )
+        self.chat_title_label = tk.Label(
+            chat_head,
+            text="Nouvelle conversation",
+            font=self.small_font,
+            bg=CARD,
+            fg=MUTED,
+        )
+        self.chat_title_label.pack(side="left", padx=(8, 0))
+
         self._ghost_button(chat_head, "Effacer", self._clear_conversation).pack(
             side="right", padx=(6, 0)
         )
         self._ghost_button(chat_head, "Copier", self._copy_conversation).pack(side="right")
+        self._ghost_button(chat_head, "Historique", self._open_history).pack(
+            side="right", padx=(0, 6)
+        )
 
         chat_body = tk.Frame(chat_card, bg=CARD)
         chat_body.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
@@ -272,15 +500,15 @@ class MyIAApp:
             state="disabled",
             relief="flat",
             bd=0,
-            bg="#ffffff",
+            bg=CARD,
             fg=TEXT,
             font=self.ui_font,
             padx=8,
             pady=6,
             spacing1=1,
             spacing3=4,
-            selectbackground="#bfdbfe",
-            selectforeground="#0f172a",
+            selectbackground=SELECT_BG,
+            selectforeground=SELECT_FG,
         )
         self.chat.grid(row=0, column=0, sticky="nsew")
         chat_scroll = ttk.Scrollbar(chat_body, orient="vertical", command=self.chat.yview)
@@ -306,8 +534,8 @@ class MyIAApp:
             files_card,
             text="Glissez-déposez vos fichiers ici\nou cliquez pour parcourir",
             font=self.small_font,
-            bg="#f8fafc",
-            fg="#64748b",
+            bg=SUBTLE,
+            fg=SUBTLE_FG,
             justify="center",
             relief="groove",
             bd=1,
@@ -342,7 +570,7 @@ class MyIAApp:
         files_scroll = ttk.Scrollbar(tree_body, orient="vertical", command=self.file_tree.yview)
         files_scroll.grid(row=0, column=1, sticky="ns")
         self.file_tree.configure(yscrollcommand=files_scroll.set)
-        self.file_tree.tag_configure("odd", background="#f8fafc")
+        self.file_tree.tag_configure("odd", background=TREE_ODD)
         self.file_tree.bind("<Double-1>", self._preview_file)
         self.file_tree.bind("<Delete>", lambda _event: self._remove_selected_files())
 
@@ -375,12 +603,12 @@ class MyIAApp:
 
         top = tk.Frame(input_card, bg=CARD)
         top.grid(row=0, column=0, columnspan=2, sticky="ew", padx=14, pady=(8, 4))
-        tk.Label(top, text="Votre message", font=self.small_bold, bg=CARD, fg="#374151").pack(
+        tk.Label(top, text="Votre message", font=self.small_bold, bg=CARD, fg=TEXT_SOFT).pack(
             side="left"
         )
         tk.Label(
             top,
-            text="Ctrl+Entrée pour envoyer · Échap pour arrêter",
+            text="Ctrl+Entrée pour envoyer · Échap pour arrêter · Ctrl+H historique · Ctrl+D thème",
             font=self.small_font,
             bg=CARD,
             fg=MUTED,
@@ -398,9 +626,9 @@ class MyIAApp:
             relief="flat",
             bd=0,
             highlightthickness=1,
-            highlightbackground="#d1d5db",
-            highlightcolor="#93c5fd",
-            bg="#ffffff",
+            highlightbackground=INPUT_BORDER,
+            highlightcolor=INPUT_FOCUS,
+            bg=CARD,
             fg=TEXT,
             font=self.ui_font,
             padx=10,
@@ -421,11 +649,11 @@ class MyIAApp:
             text="Stop",
             command=self._stop_generation,
             state="disabled",
-            bg="#e5e7eb",
-            fg="#374151",
-            disabledforeground="#9ca3af",
-            activebackground="#d1d5db",
-            activeforeground="#111827",
+            bg=STOP_BG,
+            fg=STOP_FG,
+            disabledforeground=STOP_DISABLED_FG,
+            activebackground=STOP_ACTIVE_BG,
+            activeforeground=STOP_ACTIVE_FG,
             relief="flat",
             bd=0,
             padx=14,
@@ -450,20 +678,20 @@ class MyIAApp:
 
     def _configure_chat_tags(self) -> None:
         self.chat.tag_configure(
-            "role_user", font=self.ui_bold, foreground="#1d4ed8", spacing1=12, spacing3=3
+            "role_user", font=self.ui_bold, foreground=TAG_USER, spacing1=12, spacing3=3
         )
         self.chat.tag_configure(
-            "role_assistant", font=self.ui_bold, foreground="#047857", spacing1=12, spacing3=3
+            "role_assistant", font=self.ui_bold, foreground=TAG_ASSISTANT, spacing1=12, spacing3=3
         )
         self.chat.tag_configure(
-            "role_system", font=self.small_font, foreground="#6b7280", spacing1=6, spacing3=2
+            "role_system", font=self.small_font, foreground=TAG_SYSTEM, spacing1=6, spacing3=2
         )
         self.chat.tag_configure(
-            "role_error", font=self.ui_bold, foreground="#b91c1c", spacing1=12, spacing3=2
+            "role_error", font=self.ui_bold, foreground=TAG_ERROR, spacing1=12, spacing3=2
         )
-        self.chat.tag_configure("role_error_body", font=self.ui_font, foreground="#b91c1c")
+        self.chat.tag_configure("role_error_body", font=self.ui_font, foreground=TAG_ERROR)
         self.chat.tag_configure("body", font=self.ui_font, foreground=TEXT)
-        self.chat.tag_configure("meta", font=self.small_font, foreground="#9ca3af", spacing1=6)
+        self.chat.tag_configure("meta", font=self.small_font, foreground=TAG_META, spacing1=6)
 
     def _accent_button(self, parent: tk.Misc, text: str, command) -> tk.Button:
         return tk.Button(
@@ -488,10 +716,11 @@ class MyIAApp:
             parent,
             text=text,
             command=command,
-            bg="#f1f5f9",
-            fg="#1f2937",
-            activebackground="#e2e8f0",
-            activeforeground="#111827",
+            bg=GHOST_BG,
+            fg=GHOST_FG,
+            activebackground=GHOST_ACTIVE_BG,
+            activeforeground=GHOST_ACTIVE_FG,
+            disabledforeground=BTN_DISABLED_FG,
             relief="flat",
             bd=0,
             padx=12,
@@ -499,6 +728,59 @@ class MyIAApp:
             font=self.ui_font,
             cursor="hand2",
         )
+
+    # ------------------------------------------------------------------
+    # Thème clair / mode nuit
+    # ------------------------------------------------------------------
+    def _theme_button_text(self) -> str:
+        return "☀ Mode clair" if self.settings.theme == "dark" else "🌙 Mode nuit"
+
+    def _toggle_theme(self) -> None:
+        if self.busy or self._starting or self._pulling:
+            self._set_status("Attendez la fin de l'opération en cours avant de changer de thème.", "starting")
+            return
+        self.settings.theme = "dark" if self.settings.theme == "light" else "light"
+        self.settings.save()
+        self._rebuild_ui_for_theme()
+        self._set_status(
+            "Mode nuit activé." if self.settings.theme == "dark" else "Mode clair activé.",
+            "info",
+        )
+
+    def _rebuild_ui_for_theme(self) -> None:
+        """Recrée l'interface avec la nouvelle palette en conservant l'état."""
+
+        model = self.model_var.get() if hasattr(self, "model_var") else self.settings.model
+        model_values = [item.name for item in self.models]
+        input_content = self.input_text.get("1.0", "end-1c") if hasattr(self, "input_text") else ""
+        transcript = list(self.display)
+        status_text = self.status_label.cget("text") if hasattr(self, "status_label") else "Prêt."
+        status_kind = self._status_kind
+        server_state = self.server_state
+
+        for child in list(self.root.winfo_children()):
+            child.destroy()
+
+        apply_palette(self.settings.theme)
+        self.root.configure(bg=BG)
+        self._build_style()
+        self._build_ui()
+        self._register_dnd()
+        self._bind_shortcuts()
+
+        self.model_var.set(model)
+        self.model_combo.configure(values=model_values)
+        self._set_connection(server_state)
+        self._set_status(status_text, status_kind)
+        self.input_text.insert("1.0", input_content)
+        self.display = transcript
+        self._render_transcript()
+        self._refresh_file_tree()
+        self._update_file_summary()
+        self._update_chat_title()
+        self._set_send_enabled(not self.busy)
+        if self.busy:
+            self.stop_btn.configure(state="normal")
 
     # ------------------------------------------------------------------
     # Glisser-déposer et fichiers
@@ -524,10 +806,10 @@ class MyIAApp:
             return
         if enabled:
             text = "Glissez-déposez vos fichiers ici\nou cliquez pour parcourir"
-            color = "#64748b"
+            color = SUBTLE_FG
         else:
             text = "Glisser-déposer indisponible\nCliquez pour parcourir un fichier"
-            color = "#b45309"
+            color = DROP_WARN
         self.drop_zone.configure(text=text, fg=color)
 
     def _on_drop(self, event) -> None:
@@ -709,19 +991,7 @@ class MyIAApp:
             fg=TEXT,
             anchor="w",
         ).pack(side="left")
-        tk.Button(
-            header,
-            text="Fermer",
-            command=window.destroy,
-            bg="#f1f5f9",
-            fg="#1f2937",
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=4,
-            font=self.ui_font,
-            cursor="hand2",
-        ).pack(side="right")
+        self._ghost_button(header, "Fermer", window.destroy).pack(side="right")
 
         if item.truncated:
             tk.Label(
@@ -742,7 +1012,7 @@ class MyIAApp:
             body,
             wrap="word",
             font=self.mono_font,
-            bg="#f8fafc",
+            bg=PREVIEW_BG,
             fg=TEXT,
             relief="flat",
             padx=10,
@@ -777,10 +1047,38 @@ class MyIAApp:
         one_line = " ".join(str(text).split())
         if len(one_line) > 170:
             one_line = one_line[:167] + "…"
+        self._status_kind = kind
         try:
             self.status_label.configure(text=one_line or "Prêt.", fg=color)
         except tk.TclError:
             pass
+
+    def _startup_check_async(self) -> None:
+        """Au démarrage : détecte une instance Ollama déjà lancée."""
+
+        if self._refreshing:
+            return
+        self._refreshing = True
+        self.refresh_btn.configure(state="disabled")
+        host = self.settings.host
+
+        def work() -> None:
+            try:
+                if not is_server_up(host):
+                    self.queue.put(("startup_idle",))
+                    return
+                models = list_models(host)
+                self.queue.put(("startup_running", models))
+            except OllamaError as exc:
+                self.queue.put(("models", [], str(exc)))
+                self.queue.put(("connection", "error", None))
+            except Exception as exc:  # noqa: BLE001
+                self.queue.put(("models", [], f"Erreur inattendue : {exc}"))
+                self.queue.put(("connection", "error", None))
+            finally:
+                self.queue.put(("refresh_done",))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _refresh_models_async(self) -> None:
         if self._refreshing:
@@ -815,6 +1113,187 @@ class MyIAApp:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _handle_existing_server(self, models: list[ModelInfo]) -> None:
+        """Applique la politique choisie face à une instance déjà active."""
+
+        policy = self.settings.startup_policy
+        if policy not in {"ask", "use", "restart"}:
+            policy = "ask"
+        if policy == "restart" and not is_local_host(self.settings.host):
+            self._log_system(
+                "Redémarrage demandé mais le serveur Ollama est distant : connexion directe."
+            )
+            policy = "use"
+
+        if policy == "restart":
+            self._log_system(
+                "Instance Ollama déjà active : redémarrage automatique demandé dans les préférences."
+            )
+            self._restart_ollama_async()
+            return
+
+        if policy == "ask":
+            choice = self._ask_existing_server(models)
+            if choice == "restart":
+                self._log_system(
+                    "Instance Ollama déjà active : arrêt puis redémarrage pour repartir d'un état propre."
+                )
+                self._restart_ollama_async()
+                return
+            if self.settings.startup_policy == "ask":
+                self._log_system(
+                    "Instance Ollama déjà active : myIA s'y connecte sans redémarrage."
+                )
+        else:
+            self._log_system(
+                "Instance Ollama déjà active : connexion directe (préférence enregistrée)."
+            )
+
+        self._apply_models(models, "")
+        self._set_connection("ready")
+        if models:
+            self._set_status(
+                f"Ollama était déjà démarré — {len(models)} modèle(s) disponible(s).",
+                "ready",
+            )
+        else:
+            self._set_status(
+                "Ollama est actif mais aucun modèle n'est installé. "
+                "Utilisez « Télécharger le modèle ».",
+                "error",
+            )
+
+    def _ask_existing_server(self, models: list[ModelInfo]) -> str:
+        """Demande à l'utilisateur s'il faut réutiliser ou relancer l'instance."""
+
+        result = {"choice": "use"}
+        local = is_local_host(self.settings.host)
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Ollama déjà démarré")
+        dialog.configure(bg=CARD)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        wrap = tk.Frame(dialog, bg=CARD)
+        wrap.pack(fill="both", expand=True, padx=22, pady=18)
+        wrap.columnconfigure(0, weight=1)
+
+        tk.Label(
+            wrap,
+            text="Une instance d'Ollama est déjà active",
+            font=self.section_font,
+            bg=CARD,
+            fg=TEXT,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew")
+
+        tk.Label(
+            wrap,
+            text=f"{self.settings.host}  ·  {len(models)} modèle(s) installé(s)",
+            font=self.small_bold,
+            bg=CARD,
+            fg=ACCENT if self.settings.theme == "light" else TAG_USER,
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", pady=(4, 10))
+
+        names = "\n".join(f"•  {item.name}" for item in models[:7])
+        if len(models) > 7:
+            names += f"\n•  … et {len(models) - 7} autre(s)"
+        if not names:
+            names = "•  Aucun modèle installé"
+
+        tk.Label(
+            wrap,
+            text=names,
+            font=self.small_font,
+            bg=SUBTLE,
+            fg=TEXT_SOFT,
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=8,
+            relief="flat",
+        ).grid(row=2, column=0, sticky="ew")
+
+        explanation = (
+            "myIA peut utiliser directement cette instance, sans rien interrompre. "
+            "Vous pouvez aussi l'arrêter et la relancer : les modèles chargés en mémoire "
+            "seront déchargés, puis le serveur redémarrera proprement."
+        )
+        if not local:
+            explanation += (
+                "\n\nLe serveur configuré est distant : l'arrêt/relance automatique "
+                "n'est disponible que pour une instance locale."
+            )
+
+        tk.Label(
+            wrap,
+            text=explanation,
+            font=self.small_font,
+            bg=CARD,
+            fg=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=520,
+        ).grid(row=3, column=0, sticky="ew", pady=(12, 10))
+
+        remember = tk.BooleanVar(value=False)
+        check = tk.Checkbutton(
+            wrap,
+            text="Se souvenir de ce choix pour les prochains démarrages",
+            variable=remember,
+            font=self.small_font,
+            bg=CARD,
+            fg=TEXT_SOFT,
+            activebackground=CARD,
+            activeforeground=TEXT,
+            selectcolor=SUBTLE,
+            anchor="w",
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        check.grid(row=4, column=0, sticky="w", pady=(0, 14))
+
+        buttons = tk.Frame(wrap, bg=CARD)
+        buttons.grid(row=5, column=0, sticky="e")
+
+        def choose(choice: str) -> None:
+            result["choice"] = choice
+            if remember.get():
+                self.settings.startup_policy = choice
+                self.settings.save()
+            try:
+                dialog.grab_release()
+            except tk.TclError:
+                pass
+            dialog.destroy()
+
+        use_btn = self._accent_button(
+            buttons, "Utiliser l'instance existante", lambda: choose("use")
+        )
+        use_btn.pack(side="left")
+
+        restart_btn = self._ghost_button(buttons, "Arrêter et relancer", lambda: choose("restart"))
+        restart_btn.configure(fg=DANGER, activeforeground=DANGER, disabledforeground=BTN_DISABLED_FG)
+        restart_btn.pack(side="left", padx=(8, 0))
+        if not local:
+            restart_btn.configure(state="disabled")
+
+        dialog.protocol("WM_DELETE_WINDOW", lambda: choose("use"))
+        dialog.update_idletasks()
+        width = max(600, dialog.winfo_reqwidth())
+        height = dialog.winfo_reqheight()
+        screen_w = dialog.winfo_screenwidth()
+        screen_h = dialog.winfo_screenheight()
+        dialog.geometry(
+            f"{width}x{height}+{max(0, (screen_w - width) // 2)}+{max(0, (screen_h - height) // 3)}"
+        )
+        dialog.wait_window()
+        return result["choice"]
+
     def _start_ollama_async(self) -> None:
         if self._starting:
             return
@@ -833,6 +1312,41 @@ class MyIAApp:
                 )
                 models = list_models(host)
                 self.queue.put(("start_done", True, "Serveur Ollama prêt."))
+                self.queue.put(("models", models, ""))
+                self.queue.put(("connection", "ready", None))
+            except OllamaError as exc:
+                self.queue.put(("start_done", False, str(exc)))
+                self.queue.put(("connection", "error", None))
+            except Exception as exc:  # noqa: BLE001
+                self.queue.put(("start_done", False, f"Erreur inattendue : {exc}"))
+                self.queue.put(("connection", "error", None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _restart_ollama_async(self) -> None:
+        if self._starting:
+            return
+        if not is_local_host(self.settings.host):
+            self._set_status(
+                "L'arrêt/relance automatique n'est disponible que pour Ollama en local.",
+                "error",
+            )
+            return
+        self._starting = True
+        self.start_btn.configure(state="disabled")
+        self._set_connection("starting", "Arrêt puis redémarrage d'Ollama…")
+        host = self.settings.host
+
+        def work() -> None:
+            try:
+                restart_server(
+                    host,
+                    lambda text: self.queue.put(("status", text)),
+                    self.server_stop,
+                    timeout=60.0,
+                )
+                models = list_models(host)
+                self.queue.put(("start_done", True, "Instance Ollama redémarrée."))
                 self.queue.put(("models", models, ""))
                 self.queue.put(("connection", "ready", None))
             except OllamaError as exc:
@@ -902,6 +1416,8 @@ class MyIAApp:
         if name != self.settings.model:
             self.settings.model = name
             self.settings.save()
+        if self.current_conversation is not None:
+            self.current_conversation.model = name
         self._set_status(f"Modèle sélectionné : {name}", "idle")
 
     def _pull_model_async(self) -> None:
@@ -964,11 +1480,20 @@ class MyIAApp:
         threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------------
-    # Conversation
+    # Transcription de la conversation
     # ------------------------------------------------------------------
+    def _remember(self, text: str, *tags: str) -> None:
+        self.display.append((text, tuple(tags)))
+        if len(self.display) > self.MAX_DISPLAY_BLOCKS:
+            del self.display[: len(self.display) - self.MAX_DISPLAY_BLOCKS]
+
     def _append_chat(self, text: str, *tags: str) -> None:
+        self._remember(text, *tags)
+        self._insert_chat(text, tags)
+
+    def _insert_chat(self, text: str, tags: Sequence[str]) -> None:
         self.chat.configure(state="normal")
-        self.chat.insert("end", text, tags)
+        self.chat.insert("end", text, tuple(tags))
         self.chat.configure(state="disabled")
         self.chat.see("end")
 
@@ -979,6 +1504,14 @@ class MyIAApp:
         self.chat.configure(state="disabled")
         if at_bottom:
             self.chat.see("end")
+
+    def _render_transcript(self) -> None:
+        self.chat.configure(state="normal")
+        self.chat.delete("1.0", "end")
+        for text, tags in self.display:
+            self.chat.insert("end", text, tags)
+        self.chat.configure(state="disabled")
+        self.chat.see("end")
 
     def _log_system(self, text: str) -> None:
         stamp = time.strftime("%H:%M")
@@ -1006,22 +1539,30 @@ class MyIAApp:
             self._set_status("Arrêtez la génération avant d'effacer.", "starting")
             return
         if self.history and not messagebox.askyesno(
-            "Effacer la conversation",
-            "Effacer tout l'historique de la conversation ?",
+            "Nouvelle conversation",
+            "Effacer la conversation affichée ?\n\n"
+            "Elle reste enregistrée dans l'historique local et pourra être rouverte.",
             parent=self.root,
         ):
             return
+        if self.history:
+            self._save_current_conversation(silent=True)
         self.chat.configure(state="normal")
         self.chat.delete("1.0", "end")
         self.chat.configure(state="disabled")
+        self.display.clear()
         self.history.clear()
-        self._log_system("Conversation effacée.")
-        self._set_status("Conversation effacée.", "idle")
+        self.current_conversation = None
+        self._update_chat_title()
+        self._log_system(
+            "Nouvelle conversation. L'historique précédent reste accessible via « Historique »."
+        )
+        self._set_status("Nouvelle conversation.", "idle")
 
     def _set_send_enabled(self, enabled: bool) -> None:
         self.send_btn.configure(
             state="normal" if enabled else "disabled",
-            bg=ACCENT if enabled else "#93c5fd",
+            bg=ACCENT if enabled else ACCENT_DISABLED,
             cursor="hand2" if enabled else "arrow",
         )
 
@@ -1096,7 +1637,9 @@ class MyIAApp:
             content = str(entry.get("content", ""))
             if selected and used + len(content) > char_budget:
                 break
-            selected.append(dict(entry))
+            selected.append(
+                {"role": str(entry.get("role", "user")), "content": content}
+            )
             used += len(content)
         selected.reverse()
         return selected
@@ -1108,11 +1651,22 @@ class MyIAApp:
         self.cancel_event = threading.Event()
         self._set_status(f"Génération avec {model}…", "busy")
 
-        self.history.append({"role": "user", "content": user_text})
+        if self.current_conversation is None:
+            self.current_conversation = Conversation.new(model)
+        self.current_conversation.model = model
+        if (
+            not self.current_conversation.messages
+            or self.current_conversation.title in {"", "Nouvelle conversation"}
+        ):
+            self.current_conversation.title = title_from_text(user_text)
+        self._update_chat_title()
+
         stamp = time.strftime("%H:%M")
+        self.history.append({"role": "user", "content": user_text, "time": stamp})
         self._append_chat(f"Vous · {stamp}\n", "role_user")
         self._append_chat(user_text + "\n", "body")
         self._append_chat(f"Qwen · {stamp}\n", "role_assistant")
+        self._save_current_conversation(silent=True)
 
         messages = self._build_messages()
         options = {
@@ -1165,6 +1719,9 @@ class MyIAApp:
         self._set_send_enabled(True)
         self.stop_btn.configure(state="disabled")
 
+        if full_text.strip():
+            self._remember(full_text.rstrip() + "\n", "body")
+
         if elapsed is not None and not error:
             if cancelled:
                 note = f"\n\n— Génération interrompue après {elapsed:.1f} s"
@@ -1179,27 +1736,370 @@ class MyIAApp:
         if error:
             self._append_chat(f"\n⚠ {error.strip()}\n", "role_error_body")
             if full_text.strip():
-                self.history.append({"role": "assistant", "content": full_text.strip()})
+                self.history.append(
+                    {
+                        "role": "assistant",
+                        "content": full_text.strip(),
+                        "time": time.strftime("%H:%M"),
+                    }
+                )
             self._set_status("Erreur de génération — voir la conversation.", "error")
         elif cancelled:
             if full_text.strip():
-                self.history.append({"role": "assistant", "content": full_text.strip()})
+                self.history.append(
+                    {
+                        "role": "assistant",
+                        "content": full_text.strip(),
+                        "time": time.strftime("%H:%M"),
+                        "elapsed": elapsed or 0.0,
+                    }
+                )
             self._set_status("Génération interrompue.", "idle")
         else:
             assistant_text = full_text.strip()
             if assistant_text:
-                self.history.append({"role": "assistant", "content": assistant_text})
+                self.history.append(
+                    {
+                        "role": "assistant",
+                        "content": assistant_text,
+                        "time": time.strftime("%H:%M"),
+                        "elapsed": elapsed or 0.0,
+                    }
+                )
             else:
                 self._append_chat("\n(Le modèle n'a renvoyé aucun texte.)\n", "role_error_body")
             self._set_status("Réponse terminée.", "ready")
 
-        self._trim_history_memory()
+        self._save_current_conversation(silent=True)
         self.input_text.focus_set()
 
-    def _trim_history_memory(self) -> None:
-        max_entries = max(40, int(self.settings.max_history_messages) * 2)
-        if len(self.history) > max_entries:
-            self.history = self.history[-max_entries:]
+    # ------------------------------------------------------------------
+    # Historique local
+    # ------------------------------------------------------------------
+    def _file_to_dict(self, item: LoadedFile) -> dict[str, Any]:
+        return {
+            "path": str(item.path),
+            "name": item.name,
+            "size": int(item.size),
+            "kind": item.kind,
+            "text": item.text,
+            "truncated": bool(item.truncated),
+            "note": item.note,
+        }
+
+    def _file_from_dict(self, raw: dict[str, Any]) -> LoadedFile:
+        path_text = str(raw.get("path") or raw.get("name") or "fichier")
+        return LoadedFile(
+            path=Path(path_text),
+            name=str(raw.get("name") or Path(path_text).name or "fichier"),
+            size=int(raw.get("size") or 0),
+            kind=str(raw.get("kind") or ""),
+            text=str(raw.get("text") or ""),
+            truncated=bool(raw.get("truncated")),
+            note=str(raw.get("note") or ""),
+        )
+
+    def _update_chat_title(self) -> None:
+        if not hasattr(self, "chat_title_label"):
+            return
+        if self.current_conversation is None:
+            title = "Nouvelle conversation"
+        else:
+            title = self.current_conversation.title or "Sans titre"
+        if len(title) > 46:
+            title = title[:45].rstrip() + "…"
+        self.chat_title_label.configure(text=title)
+
+    def _save_current_conversation(self, silent: bool = False) -> None:
+        if self.store is None or not self.history:
+            return
+        conversation = self.current_conversation
+        model = self.model_var.get().strip() if hasattr(self, "model_var") else self.settings.model
+        if conversation is None:
+            conversation = Conversation.new(model)
+            self.current_conversation = conversation
+        first_user = next(
+            (
+                message.get("content", "")
+                for message in self.history
+                if message.get("role") == "user"
+            ),
+            "",
+        )
+        if conversation.title in {"", "Nouvelle conversation"} and first_user:
+            conversation.title = title_from_text(first_user)
+        conversation.model = model or conversation.model
+        conversation.messages = [dict(message) for message in self.history]
+        conversation.files = [self._file_to_dict(item) for item in self.files]
+        conversation.touch()
+        try:
+            self.store.save(conversation)
+        except HistoryError as exc:
+            if not silent:
+                self._set_status(str(exc), "error")
+            return
+        self._update_chat_title()
+
+    def _open_history(self) -> None:
+        if self.busy:
+            self._set_status("Arrêtez la génération avant d'ouvrir l'historique.", "starting")
+            return
+        if self.store is None:
+            messagebox.showerror(
+                "Historique indisponible",
+                self._history_error or "Le dossier d'historique n'est pas accessible.",
+                parent=self.root,
+            )
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Historique des conversations")
+        dialog.geometry("820x500")
+        dialog.configure(bg=CARD)
+        dialog.transient(self.root)
+        dialog.minsize(680, 380)
+
+        header = tk.Frame(dialog, bg=CARD)
+        header.pack(fill="x", padx=18, pady=(14, 8))
+        tk.Label(
+            header,
+            text="Historique local",
+            font=self.section_font,
+            bg=CARD,
+            fg=TEXT,
+            anchor="w",
+        ).pack(side="left")
+        self._ghost_button(header, "Fermer", dialog.destroy).pack(side="right")
+
+        subtitle = tk.Label(
+            dialog,
+            text="Conversations enregistrées dans %APPDATA%\\myIA\\conversations",
+            font=self.small_font,
+            bg=CARD,
+            fg=MUTED,
+            anchor="w",
+        )
+        subtitle.pack(fill="x", padx=18, pady=(0, 8))
+
+        body = tk.Frame(dialog, bg=CARD)
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+
+        tree = ttk.Treeview(
+            body,
+            columns=("title", "model", "updated", "count"),
+            show="headings",
+            selectmode="browse",
+        )
+        tree.heading("title", text="Titre")
+        tree.heading("model", text="Modèle")
+        tree.heading("updated", text="Dernière activité")
+        tree.heading("count", text="Messages")
+        tree.column("title", width=360, minwidth=200, stretch=True)
+        tree.column("model", width=150, minwidth=100, stretch=False)
+        tree.column("updated", width=150, minwidth=120, stretch=False, anchor="center")
+        tree.column("count", width=80, minwidth=60, stretch=False, anchor="center")
+        tree.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(body, orient="vertical", command=tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scroll.set)
+
+        empty = tk.Label(
+            body,
+            text="Aucune conversation enregistrée pour le moment.\n"
+            "Vos échanges seront ajoutés automatiquement.",
+            font=self.small_font,
+            bg=CARD,
+            fg=MUTED,
+            justify="center",
+        )
+
+        known: dict[str, Conversation] = {}
+
+        def refresh() -> None:
+            known.clear()
+            for row in tree.get_children():
+                tree.delete(row)
+            assert self.store is not None
+            for conversation in self.store.list():
+                known[conversation.id] = conversation
+                tree.insert(
+                    "",
+                    "end",
+                    iid=conversation.id,
+                    values=(
+                        conversation.title,
+                        conversation.model or "—",
+                        format_local(conversation.updated_at),
+                        conversation.message_count,
+                    ),
+                )
+            if known:
+                empty.place_forget()
+                children = tree.get_children()
+                if children:
+                    tree.selection_set(children[0])
+            else:
+                empty.place(relx=0.5, rely=0.5, anchor="center")
+
+        def selected() -> Conversation | None:
+            selection = tree.selection()
+            if not selection:
+                self._set_status("Sélectionnez une conversation.", "starting")
+                return None
+            return known.get(selection[0])
+
+        def open_selected(_event=None) -> None:
+            conversation = selected()
+            if conversation is None:
+                return
+            dialog.destroy()
+            self._load_conversation(conversation.id)
+
+        def rename_selected() -> None:
+            conversation = selected()
+            if conversation is None:
+                return
+            title = simpledialog.askstring(
+                "Renommer la conversation",
+                "Nouveau titre :",
+                initialvalue=conversation.title,
+                parent=dialog,
+            )
+            if title is None:
+                return
+            title = " ".join(title.split())
+            if not title:
+                return
+            conversation.title = title[:80]
+            conversation.touch()
+            try:
+                assert self.store is not None
+                self.store.save(conversation)
+            except HistoryError as exc:
+                messagebox.showerror("Historique", str(exc), parent=dialog)
+                return
+            if (
+                self.current_conversation is not None
+                and self.current_conversation.id == conversation.id
+            ):
+                self.current_conversation.title = conversation.title
+                self._update_chat_title()
+            refresh()
+
+        def delete_selected() -> None:
+            conversation = selected()
+            if conversation is None:
+                return
+            if not messagebox.askyesno(
+                "Supprimer la conversation",
+                f"Supprimer définitivement « {conversation.title} » ?",
+                parent=dialog,
+            ):
+                return
+            try:
+                assert self.store is not None
+                self.store.delete(conversation.id)
+            except HistoryError as exc:
+                messagebox.showerror("Historique", str(exc), parent=dialog)
+                return
+            if (
+                self.current_conversation is not None
+                and self.current_conversation.id == conversation.id
+            ):
+                self.history.clear()
+                self.display.clear()
+                self.chat.configure(state="normal")
+                self.chat.delete("1.0", "end")
+                self.chat.configure(state="disabled")
+                self.current_conversation = None
+                self._update_chat_title()
+                self._log_system("Conversation supprimée de l'historique.")
+            refresh()
+            self._set_status("Conversation supprimée.", "idle")
+
+        tree.bind("<Double-1>", open_selected)
+        tree.bind("<Return>", open_selected)
+
+        buttons = tk.Frame(dialog, bg=CARD)
+        buttons.pack(fill="x", padx=16, pady=(0, 14))
+        self._accent_button(buttons, "Ouvrir", open_selected).pack(side="left")
+        self._ghost_button(buttons, "Renommer", rename_selected).pack(side="left", padx=(8, 0))
+        self._ghost_button(buttons, "Supprimer", delete_selected).pack(side="left", padx=(8, 0))
+        self._ghost_button(buttons, "Fermer", dialog.destroy).pack(side="right")
+
+        refresh()
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.grab_set()
+        tree.focus_set()
+
+    def _load_conversation(self, conversation_id: str) -> None:
+        if self.busy:
+            self._set_status("Arrêtez la génération avant d'ouvrir une conversation.", "starting")
+            return
+        if self.store is None:
+            return
+        try:
+            conversation = self.store.load(conversation_id)
+        except HistoryError as exc:
+            messagebox.showerror("Historique", str(exc), parent=self.root)
+            return
+
+        if (
+            self.current_conversation is not None
+            and self.current_conversation.id != conversation.id
+            and self.history
+        ):
+            self._save_current_conversation(silent=True)
+
+        self.current_conversation = conversation
+        self.history = [
+            dict(message)
+            for message in conversation.messages
+            if message.get("role") in {"user", "assistant"}
+        ]
+        self.files = [
+            self._file_from_dict(item)
+            for item in conversation.files
+            if isinstance(item, dict) and item.get("text")
+        ]
+        self._render_conversation(conversation)
+        self._refresh_file_tree()
+        self._update_file_summary()
+        self._update_chat_title()
+        self._set_status(
+            f"Conversation « {conversation.title} » chargée "
+            f"({conversation.message_count} message(s)).",
+            "ready",
+        )
+
+    def _render_conversation(self, conversation: Conversation) -> None:
+        self.display.clear()
+        self.chat.configure(state="normal")
+        self.chat.delete("1.0", "end")
+        self.chat.configure(state="disabled")
+        self._log_system(
+            f"Historique — « {conversation.title} » · {conversation.message_count} message(s) · "
+            f"modèle {conversation.model or 'inconnu'}"
+        )
+        for message in conversation.messages:
+            role = message.get("role")
+            content = str(message.get("content") or "")
+            if role not in {"user", "assistant"} or not content:
+                continue
+            stamp = str(message.get("time") or "")
+            label = "Vous" if role == "user" else "Qwen"
+            header = f"{label} · {stamp}\n" if stamp else f"{label}\n"
+            self._append_chat(header, "role_user" if role == "user" else "role_assistant")
+            self._append_chat(content.rstrip() + "\n", "body")
+            elapsed = message.get("elapsed")
+            try:
+                if elapsed is not None:
+                    self._append_chat(f"— {float(elapsed):.1f} s\n", "meta")
+            except (TypeError, ValueError):
+                pass
+        self._log_system("Conversation chargée : vous pouvez poursuivre l'échange.")
 
     # ------------------------------------------------------------------
     # Boucle d'événements inter-threads
@@ -1242,6 +2142,14 @@ class MyIAApp:
             self._set_status(message[1], "starting")
         elif kind == "connection":
             self._set_connection(message[1], message[2] if len(message) > 2 else None)
+        elif kind == "startup_idle":
+            self.models = []
+            self.model_combo.configure(values=[])
+            self._set_connection(
+                "idle", "Ollama n'est pas démarré — cliquez sur « Démarrer Qwen / Ollama »."
+            )
+        elif kind == "startup_running":
+            self._handle_existing_server(list(message[1]))
         elif kind == "models":
             self._apply_models(message[1], message[2])
         elif kind == "models_clear":
@@ -1308,6 +2216,9 @@ class MyIAApp:
             self.input_text.bind(sequence, self._send_message)
         self.root.bind("<Escape>", lambda _event: self._stop_generation())
         self.root.bind("<F5>", lambda _event: self._refresh_models_async())
+        self.root.bind("<Control-h>", lambda _event: self._open_history())
+        self.root.bind("<Control-n>", lambda _event: self._clear_conversation())
+        self.root.bind("<Control-d>", lambda _event: self._toggle_theme())
 
     def _on_close(self) -> None:
         if self.busy and not messagebox.askyesno(
@@ -1316,6 +2227,8 @@ class MyIAApp:
             parent=self.root,
         ):
             return
+        self._save_current_conversation(silent=True)
+        self.settings.save()
         self.server_stop.set()
         self.cancel_event.set()
         self.cancel_pull.set()

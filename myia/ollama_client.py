@@ -14,6 +14,7 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterator, Sequence
+from urllib.parse import urlparse
 
 import requests
 
@@ -81,6 +82,160 @@ def is_server_up(host: str, timeout: float = 1.5) -> bool:
     except requests.RequestException:
         return False
     return response.status_code == 200
+
+
+def host_port(host: str) -> int:
+    """Retourne le port TCP de l'URL Ollama (11434 par défaut)."""
+
+    try:
+        parsed = urlparse(_base(host))
+        return int(parsed.port or 11434)
+    except (ValueError, TypeError):
+        return 11434
+
+
+def parse_netstat_listeners(text: str, port: int) -> list[int]:
+    """Extrait les PID à l'écoute sur ``port`` depuis une sortie ``netstat``.
+
+    La fonction ne dépend pas de la langue de Windows : elle ne filtre pas sur
+    le libellé de l'état (« LISTENING ») mais sur l'adresse locale et
+    l'adresse distante nulle.
+    """
+
+    pids: set[int] = set()
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[0].upper() not in {"TCP", "TCPV6"}:
+            continue
+        local, foreign, pid_text = parts[1], parts[2], parts[4]
+        if not local.rsplit(":", 1)[-1] == str(port):
+            continue
+        if not foreign.endswith(":0"):
+            continue
+        try:
+            pid = int(pid_text)
+        except ValueError:
+            continue
+        if pid > 0:
+            pids.add(pid)
+    return sorted(pids)
+
+
+def _run_hidden(command: Sequence[str], timeout: float = 10.0) -> subprocess.CompletedProcess:
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(
+        list(command),
+        capture_output=True,
+        text=True,
+        errors="ignore",
+        timeout=timeout,
+        creationflags=creationflags,
+    )
+
+
+def find_server_pids(host: str) -> list[int]:
+    """Retourne les PID du processus Ollama qui écoute sur le port local."""
+
+    if sys.platform != "win32" or not is_local_host(host):
+        return []
+    port = host_port(host)
+    pids: set[int] = set()
+    for protocol in ("tcp", "tcpv6"):
+        try:
+            result = _run_hidden(["netstat", "-ano", "-p", protocol])
+        except (OSError, subprocess.SubprocessError):
+            continue
+        pids.update(parse_netstat_listeners(result.stdout or "", port))
+    return sorted(pids)
+
+
+def _process_info(pid: int) -> tuple[bool, str]:
+    """Indique si ``pid`` est bien un processus Ollama et retourne son nom."""
+
+    try:
+        result = _run_hidden(
+            ["tasklist", "/FI", f"PID eq {int(pid)}", "/FO", "CSV", "/NH"], timeout=8.0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False, ""
+    output = (result.stdout or "").strip()
+    lowered = output.lower()
+    if "ollama" in lowered:
+        first_line = output.splitlines()[0] if output else ""
+        name = first_line.split(",")[0].strip().strip('"') or "ollama"
+        return True, name
+    return False, output
+
+
+def stop_local_server(
+    host: str,
+    on_status: Callable[[str], None] | None = None,
+    timeout: float = 20.0,
+) -> list[int]:
+    """Arrête l'instance Ollama locale qui écoute sur ``host``.
+
+    Retourne les PID arrêtés. Refuse d'arrêter un processus qui n'est pas
+    clairement identifié comme Ollama, afin de ne pas tuer un autre service.
+    """
+
+    if not is_local_host(host):
+        raise OllamaError(
+            "L'arrêt/relance automatique n'est pris en charge que pour une "
+            "instance locale d'Ollama (127.0.0.1 / localhost)."
+        )
+    if not is_server_up(host):
+        return []
+
+    pids = find_server_pids(host)
+    if not pids:
+        raise OllamaError(
+            "Le serveur Ollama répond mais son processus est introuvable sur "
+            f"le port {host_port(host)}.\n"
+            "Arrêtez-le manuellement (icône Ollama dans la barre des tâches), "
+            "puis relancez myIA."
+        )
+
+    others: list[str] = []
+    ollama_pids: list[int] = []
+    for pid in pids:
+        recognized, detail = _process_info(pid)
+        if recognized:
+            ollama_pids.append(pid)
+        else:
+            others.append(f"PID {pid} ({detail.splitlines()[0] if detail else 'inconnu'})")
+
+    if others:
+        raise OllamaError(
+            f"Le port {host_port(host)} est utilisé par un programme qui ne "
+            "semble pas être Ollama :\n  "
+            + "\n  ".join(others)
+            + "\n\nFermez ce programme ou changez le port dans la configuration."
+        )
+
+    if on_status:
+        on_status("Arrêt de l'instance Ollama (PID " + ", ".join(map(str, ollama_pids)) + ")…")
+
+    for pid in ollama_pids:
+        try:
+            _run_hidden(["taskkill", "/F", "/T", "/PID", str(pid)], timeout=15.0)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise OllamaError(f"Impossible d'arrêter le processus Ollama {pid} : {exc}") from exc
+
+    deadline = time.monotonic() + max(2.0, timeout)
+    while time.monotonic() < deadline:
+        if not is_server_up(host, timeout=0.8):
+            if on_status:
+                on_status("Instance Ollama arrêtée.")
+            return ollama_pids
+        time.sleep(0.4)
+
+    raise OllamaError(
+        "L'instance Ollama est toujours active après la tentative d'arrêt.\n"
+        "Quittez Ollama depuis la barre des tâches, puis cliquez de nouveau "
+        "sur « Démarrer Qwen / Ollama »."
+    )
 
 
 def list_models(host: str, timeout: float = 8.0) -> list[ModelInfo]:
@@ -193,6 +348,27 @@ def ensure_server(
         "Vérifiez qu'aucune autre instance est bloquée, puis lancez "
         "« ollama serve » dans un terminal pour lire le message d'erreur exact."
     )
+
+
+def restart_server(
+    host: str,
+    on_status: Callable[[str], None] | None = None,
+    stop_event=None,
+    timeout: float = 60.0,
+) -> bool:
+    """Arrête puis relance l'instance Ollama locale."""
+
+    stop_local_server(host, on_status=on_status)
+    # Laisse à l'éventuelle application de barre des tâches Ollama le temps de
+    # relancer elle-même le serveur, pour éviter deux ``ollama serve`` en course.
+    time.sleep(0.8)
+    if is_server_up(host):
+        if on_status:
+            on_status("Serveur Ollama relancé.")
+        return True
+    if on_status:
+        on_status("Redémarrage du serveur Ollama…")
+    return ensure_server(host, on_status=on_status, stop_event=stop_event, timeout=timeout)
 
 
 def _safe_text(response: requests.Response, limit: int = 600) -> str:

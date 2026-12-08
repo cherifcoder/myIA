@@ -9,7 +9,8 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
 > restent sur la machine (`http://127.0.0.1:11434`).
 
 > **Validé sur** Windows 11 · Python 3.12.10 · PyInstaller 6.22.3 · tkinterdnd2 0.7.0
-> (tests unitaires, smoke test de l'interface, streaming simulé, build et lancement de l'exe).
+> (20 tests unitaires, smoke test de l'interface clair/sombre, historique local,
+> dialogue de démarrage, arrêt/relance réelle d'Ollama, build et lancement de l'exe).
 
 ---
 
@@ -36,6 +37,17 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
   vérifie `http://127.0.0.1:11434/api/tags`, lance `ollama serve` en arrière-plan
   (sans console, sans bloquer Tkinter) et affiche l'état *Arrêté*, *Démarrage en
   cours…*, *Prêt / Connecté* ou *Erreur*.
+- **Instance déjà lancée au démarrage** : si Ollama/Qwen tourne déjà, myIA prévient
+  et propose soit de s'y connecter directement, soit de l'arrêter puis de le
+  relancer pour repartir d'un état propre. Le choix peut être mémorisé
+  (`startup_policy`) et l'arrêt refuse de tuer un processus qui n'est pas Ollama.
+- **Historique local des conversations** : chaque échange est enregistré
+  automatiquement dans `%APPDATA%\myIA\conversations` (un fichier JSON par
+  conversation, écriture atomique). Une fenêtre *Historique* permet d'ouvrir,
+  renommer et supprimer les conversations ; les fichiers joints sont restaurés
+  avec leur contexte.
+- **Mode nuit** : bouton *Mode nuit / Mode clair* (ou `Ctrl+D`), palette complète
+  appliquée à l'interface et mémorisée dans la configuration.
 - **Sélection du modèle** : liste déroulante éditable alimentée par `ollama list`,
   avec modèle par défaut configurable. Si le modèle configuré est absent et qu'un
   modèle Qwen est installé, il est sélectionné automatiquement.
@@ -70,6 +82,7 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
 │   ├── app.py               # interface Tkinter + orchestration des threads
 │   ├── config.py            # Settings + %APPDATA%\myIA\config.json
 │   ├── file_loader.py       # extraction txt/csv/json/pdf/xlsx/docx + budgets
+│   ├── history.py           # conversations JSON locales + écriture atomique
 │   └── ollama_client.py     # serveur Ollama, /api/tags, /api/chat, /api/pull
 ├── tests/
 │   └── test_myia.py         # tests unitaires sans GUI ni serveur
@@ -147,7 +160,7 @@ python -m unittest discover -s tests -v
 
 1. **Démarrer** : cliquez sur **Démarrer Qwen / Ollama**. L'indicateur passe à
    *Prêt / Connecté* et la liste des modèles se remplit. Si le serveur tourne déjà,
-   l'app le détecte et ne relance rien.
+   l'app le détecte et demande s'il faut l'utiliser tel quel ou l'arrêter/relancer.
 2. **Choisir le modèle** : sélectionnez-le dans la liste ou tapez son nom exact
    (ex. `qwen2.5:7b`). Le choix est mémorisé.
 3. **Discuter** : saisissez un message puis `Ctrl+Entrée` (ou *Envoyer*).
@@ -158,7 +171,12 @@ python -m unittest discover -s tests -v
 5. **Analyser** : posez la question (« Résume ce PDF », « Explique ce code »,
    « Quelles anomalies dans ce CSV ? »). Les fichiers joints restent dans le
    contexte tant qu'ils ne sont pas retirés, ce qui permet les questions de suivi.
-6. **Télécharger un modèle** : tapez son nom puis *Télécharger le modèle*
+6. **Retrouver un échange** : bouton *Historique* (`Ctrl+H`) → sélectionnez une
+   conversation → *Ouvrir*. Elle est rechargée avec ses messages et ses fichiers ;
+   vous pouvez la renommer ou la supprimer.
+7. **Changer d'apparence** : bouton *Mode nuit* (`Ctrl+D`). Le choix est conservé
+   au prochain lancement.
+8. **Télécharger un modèle** : tapez son nom puis *Télécharger le modèle*
    (nécessite un serveur Ollama démarré et une connexion Internet).
 
 ### Raccourcis
@@ -168,6 +186,9 @@ python -m unittest discover -s tests -v
 | `Ctrl+Entrée` | Envoyer le message |
 | `Échap` | Interrompre la génération |
 | `F5` | Actualiser la liste des modèles |
+| `Ctrl+H` | Ouvrir l'historique des conversations |
+| `Ctrl+N` | Nouvelle conversation (l'ancienne reste dans l'historique) |
+| `Ctrl+D` | Basculer mode clair / mode nuit |
 | `Suppr` (liste fichiers) | Retirer la sélection |
 | Double-clic fichier | Aperçu du contenu |
 
@@ -188,7 +209,9 @@ fermeture de l'application).
   "max_file_chars": 12000,
   "max_total_context_chars": 16000,
   "max_history_messages": 16,
-  "max_history_chars": 8000
+  "max_history_chars": 8000,
+  "theme": "light",
+  "startup_policy": "ask"
 }
 ```
 
@@ -200,7 +223,13 @@ fermeture de l'application).
 | `num_ctx` | taille de contexte du modèle (tokens) |
 | `max_file_chars` | troncature appliquée à **chaque** fichier |
 | `max_total_context_chars` | budget total des fichiers joints |
-| `max_history_messages` / `max_history_chars` | limite de l'historique renvoyé |
+| `max_history_messages` / `max_history_chars` | limite de l'historique **envoyé au modèle** |
+| `theme` | `light` ou `dark` (mode nuit) |
+| `startup_policy` | `ask` (demander), `use` (utiliser l'instance existante) ou `restart` (arrêter/relancer) |
+
+> L'historique **affiché et enregistré** n'est pas limité par
+> `max_history_messages` : seules les dernières lignes sont envoyées au modèle.
+> Les conversations sont stockées dans `%APPDATA%\myIA\conversations\`.
 
 > Adaptez `num_ctx` à votre matériel. Un `num_ctx` élevé consomme beaucoup de
 > RAM/VRAM. Les valeurs par défaut visent un 7B confortable sur 8–16 Go.
@@ -269,7 +298,9 @@ Remplacez-la si vous souhaitez personnaliser l'apparence de l'exécutable.
    peut prendre 2 à 5 secondes (extraction dans `%TEMP%\_MEI…`).
 2. **Sans console** : aucune fenêtre noire ne doit apparaître.
 3. **Ollama déjà lancé** : l'indicateur doit passer à *Prêt / Connecté* en quelques
-   secondes et la liste des modèles se remplir.
+   secondes, la liste des modèles se remplir, et un dialogue proposer d'utiliser
+   l'instance existante ou de l'arrêter/relancer. Choisissez *Utiliser* pour ne
+   rien interrompre ; l'option *Se souvenir* évite le dialogue au prochain lancement.
 4. **Ollama arrêté** : quittez Ollama (icône de la barre des tâches → *Quit*),
    lancez `myIA.exe`, cliquez sur *Démarrer Qwen / Ollama* → l'état doit devenir
    *Prêt / Connecté* sans figer la fenêtre.
@@ -279,13 +310,20 @@ Remplacez-la si vous souhaitez personnaliser l'apparence de l'exécutable.
 7. **Glisser-déposer** : déposez un `.txt`, un `.csv`, un `.pdf` → les lignes
    apparaissent avec type/taille/état ; double-cliquez pour l'aperçu ; posez une
    question sur le contenu.
-8. **Erreurs** : renommez temporairement le modèle demandé (`qwen2.5:7b` →
-   `modele-inexistant`) → message explicite avec la commande `ollama pull`.
-9. **Droits** : testez depuis un compte Windows standard (écriture dans
-   `%APPDATA%\myIA`).
-10. **Machine propre** : copiez uniquement `myIA.exe` sur un PC **sans Python** ;
+8. **Historique** : après quelques messages, ouvrez *Historique* (`Ctrl+H`),
+   vérifiez la présence de la conversation, renommez-la, rouvrez-la. Fermez myIA,
+   relancez-le : elle doit toujours être là. Vérifiez le dossier
+   `%APPDATA%\myIA\conversations`.
+9. **Mode nuit** : cliquez sur *Mode nuit* (`Ctrl+D`), vérifiez la lisibilité de
+   toutes les zones (barre d'outils, listes, champ de saisie, conversation).
+   Relancez l'app : le thème doit être conservé.
+10. **Erreurs** : renommez temporairement le modèle demandé (`qwen2.5:7b` →
+    `modele-inexistant`) → message explicite avec la commande `ollama pull`.
+11. **Droits** : testez depuis un compte Windows standard (écriture dans
+    `%APPDATA%\myIA`).
+12. **Machine propre** : copiez uniquement `myIA.exe` sur un PC **sans Python** ;
     Ollama doit y être installé séparément.
-11. **Journal** : en cas de crash, consultez `%APPDATA%\myIA\myia.log`.
+13. **Journal** : en cas de crash, consultez `%APPDATA%\myIA\myia.log`.
 
 ---
 
@@ -302,7 +340,9 @@ Remplacez-la si vous souhaitez personnaliser l'apparence de l'exécutable.
 | Antivirus / SmartScreen bloque l'exe | Faux positifs fréquents avec PyInstaller. `upx=False` est déjà réglé. Ajoutez une exclusion, signez le binaire (certificat de code) pour la diffusion. |
 | `Failed to execute script 'main'` | Lancez l'exe depuis un terminal (`.\dist\myIA.exe`) pour voir l'erreur, ou consultez le journal. Rebuild avec `--clean`. |
 | L'exe ne trouve pas Ollama | Ollama n'est pas embarqué (volontairement). Installez-le ; l'app cherche `ollama.exe` dans le `PATH`, `%LOCALAPPDATA%\Programs\Ollama` et `C:\Program Files\Ollama`. |
-| `ollama serve` échoue / port occupé | Une instance tourne déjà ou le port 11434 est utilisé. Fermez l'instance, ou lancez `ollama serve` dans un terminal pour lire l'erreur. |
+| `ollama serve` échoue / port occupé | Une instance tourne déjà : myIA la détecte au démarrage et propose de l'utiliser ou de l'arrêter/relancer. Si un **autre** programme occupe le port 11434, l'app refuse de le tuer et affiche son PID. |
+| Historique introuvable / illisible | Vérifiez `%APPDATA%\myIA\conversations` (droits d'écriture, antivirus). Un fichier JSON corrompu est ignoré sans cacher les autres conversations. |
+| Mode nuit partiellement clair | Les thèmes natifs Windows (`vista`) peuvent ignorer certaines couleurs ttk ; myIA bascule sur `clam` en mode sombre. Fermez puis relancez si un élément reste mal stylé. |
 | Le modèle est introuvable | Le nom doit être exact (`qwen2.5:7b`, pas `qwen2.5` si seul `:7b` est installé). Le bouton *Télécharger le modèle* ou `ollama pull …` corrige. |
 | Réponses tronquées / lentes | Contexte trop grand ou modèle trop gros pour la machine. Réduisez `num_ctx`, `max_total_context_chars`, ou utilisez un modèle 3B/7B. |
 | `python` ouvre le Microsoft Store | Alias Store : installez Python depuis python.org et désactivez l'alias dans *Paramètres → Applications → Alias d'exécution*. |
@@ -350,7 +390,10 @@ Tkinter est fourni avec Python sur Windows (pas de pip).
 - Les PDF scannés ne sont pas OCRisés ; les fichiers `.xls` anciens ne sont pas lus.
 - Les contenus sont tronqués (budgets configurables) : pour de très gros documents,
   posez des questions ciblées ou augmentez les budgets si la machine le permet.
-- L'historique en mémoire est limité ; il n'est pas persisté sur disque.
+- **L'historique est persisté localement** dans `%APPDATA%\myIA\conversations`
+  (messages, texte des fichiers joints, modèle). Il n'est jamais envoyé au cloud,
+  mais il reste lisible par tout utilisateur du compte Windows : supprimez les
+  fichiers si les échanges sont sensibles.
 - Le rendu de la conversation est en texte brut (pas de Markdown enrichi).
 
 ---
