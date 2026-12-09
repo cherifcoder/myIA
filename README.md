@@ -63,8 +63,8 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
 - **Téléchargement d'un modèle** : bouton *Télécharger le modèle* (`/api/pull`)
   avec progression dans la barre de statut.
 - **Chat en streaming** : `/api/chat` en streaming, exécuté dans un thread dédié,
-  rendu progressif dans la conversation. `Ctrl+Entrée` pour envoyer, `Échap` ou
-  *Stop* pour interrompre.
+  rendu progressif dans la conversation. `Ctrl+Entrée` pour envoyer, `Échap` ou le
+  bouton rouge *Arrêter* pour interrompre la génération.
 - **Animation « IA en réflexion »** : pendant l'attente de la première réponse,
   un indicateur animé (`⠋ Qwen réfléchit...`) s'affiche dans la conversation puis
   disparaît dès que le texte commence à arriver.
@@ -184,7 +184,7 @@ python -m unittest discover -s tests -v
    configuré est restauré au lancement ; s'il a disparu, myIA choisit
    automatiquement un modèle Qwen installé. Le choix est mémorisé.
 3. **Discuter** : saisissez un message puis `Ctrl+Entrée` (ou *Envoyer*).
-   La réponse s'affiche en streaming ; *Stop* / `Échap` interrompt.
+   La réponse s'affiche en streaming ; le bouton *Arrêter* / `Échap` interrompt.
 4. **Joindre des fichiers** : glissez-les sur la fenêtre (ou cliquez sur la zone
    *Glissez-déposez* / *Parcourir…*). Double-cliquez sur une ligne pour l'aperçu,
    *Retirer* / *Tout retirer* pour modifier le contexte.

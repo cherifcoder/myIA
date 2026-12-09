@@ -96,11 +96,12 @@ PALETTES: dict[str, dict[str, str]] = {
         "GHOST_ACTIVE_BG": "#e2e8f0",
         "GHOST_ACTIVE_FG": "#111827",
         "BTN_DISABLED_FG": "#9ca3af",
-        "STOP_BG": "#e5e7eb",
-        "STOP_FG": "#374151",
+        "STOP_BG": "#dc2626",
+        "STOP_FG": "#ffffff",
+        "STOP_DISABLED_BG": "#e5e7eb",
         "STOP_DISABLED_FG": "#9ca3af",
-        "STOP_ACTIVE_BG": "#d1d5db",
-        "STOP_ACTIVE_FG": "#111827",
+        "STOP_ACTIVE_BG": "#b91c1c",
+        "STOP_ACTIVE_FG": "#ffffff",
         "TAG_USER": "#1d4ed8",
         "TAG_ASSISTANT": "#047857",
         "TAG_SYSTEM": "#6b7280",
@@ -138,11 +139,12 @@ PALETTES: dict[str, dict[str, str]] = {
         "GHOST_ACTIVE_BG": "#374151",
         "GHOST_ACTIVE_FG": "#f9fafb",
         "BTN_DISABLED_FG": "#64748b",
-        "STOP_BG": "#1f2937",
-        "STOP_FG": "#e5e7eb",
+        "STOP_BG": "#b91c1c",
+        "STOP_FG": "#fef2f2",
+        "STOP_DISABLED_BG": "#1f2937",
         "STOP_DISABLED_FG": "#64748b",
-        "STOP_ACTIVE_BG": "#374151",
-        "STOP_ACTIVE_FG": "#f9fafb",
+        "STOP_ACTIVE_BG": "#991b1b",
+        "STOP_ACTIVE_FG": "#ffffff",
         "TAG_USER": "#60a5fa",
         "TAG_ASSISTANT": "#34d399",
         "TAG_SYSTEM": "#94a3b8",
@@ -162,7 +164,7 @@ OK = WARN = DANGER = IDLE = ""
 SUBTLE = SUBTLE_FG = DROP_WARN = INPUT_BORDER = INPUT_FOCUS = ""
 SELECT_BG = SELECT_FG = ""
 GHOST_BG = GHOST_FG = GHOST_ACTIVE_BG = GHOST_ACTIVE_FG = BTN_DISABLED_FG = ""
-STOP_BG = STOP_FG = STOP_DISABLED_FG = STOP_ACTIVE_BG = STOP_ACTIVE_FG = ""
+STOP_BG = STOP_FG = STOP_DISABLED_BG = STOP_DISABLED_FG = STOP_ACTIVE_BG = STOP_ACTIVE_FG = ""
 TAG_USER = TAG_ASSISTANT = TAG_SYSTEM = TAG_ERROR = TAG_META = ""
 TREE_ODD = PREVIEW_BG = COMBO_SELECT_BG = COMBO_SELECT_FG = ""
 
@@ -638,7 +640,7 @@ class MyIAApp:
         )
         tk.Label(
             top,
-            text="Ctrl+Entrée envoyer · Ctrl+N nouvelle discussion · Ctrl+H historique · Ctrl+D thème",
+            text="Ctrl+Entrée envoyer · Échap/Arrêter interrompre · Ctrl+N nouvelle discussion · Ctrl+H historique · Ctrl+D thème",
             font=self.small_font,
             bg=CARD,
             fg=MUTED,
@@ -676,11 +678,11 @@ class MyIAApp:
         self.send_btn.pack(fill="x")
         self.stop_btn = tk.Button(
             actions,
-            text="Stop",
+            text="Arrêter",
             command=self._stop_generation,
             state="disabled",
-            bg=STOP_BG,
-            fg=STOP_FG,
+            bg=STOP_DISABLED_BG,
+            fg=STOP_DISABLED_FG,
             disabledforeground=STOP_DISABLED_FG,
             activebackground=STOP_ACTIVE_BG,
             activeforeground=STOP_ACTIVE_FG,
@@ -688,8 +690,8 @@ class MyIAApp:
             bd=0,
             padx=14,
             pady=6,
-            font=self.ui_font,
-            cursor="hand2",
+            font=self.ui_bold,
+            cursor="arrow",
         )
         self.stop_btn.pack(fill="x", pady=(6, 0))
         self._set_send_enabled(True)
@@ -816,8 +818,7 @@ class MyIAApp:
         self._update_file_summary()
         self._update_chat_title()
         self._set_send_enabled(not self.busy)
-        if self.busy:
-            self.stop_btn.configure(state="normal")
+        self._set_stop_enabled(self.busy)
         self.root.after(80, self._focus_input)
 
     # ------------------------------------------------------------------
@@ -1788,7 +1789,7 @@ class MyIAApp:
     def _thinking_text(self) -> str:
         frame = THINKING_FRAMES[self._thinking_frame % len(THINKING_FRAMES)]
         dots = "." * (1 + self._thinking_frame % 3)
-        return f"{frame} Qwen réfléchit{dots}\n"
+        return f"{frame} Qwen réfléchit{dots} · bouton Arrêter (Échap) pour interrompre\n"
 
     def _start_thinking(self) -> None:
         """Affiche une ligne animée dans la conversation pendant l'attente."""
@@ -1911,9 +1912,19 @@ class MyIAApp:
             cursor="hand2" if enabled else "arrow",
         )
 
+    def _set_stop_enabled(self, enabled: bool) -> None:
+        """Active/désactive le bouton « Arrêter » avec un rendu clairement visible."""
+
+        self.stop_btn.configure(
+            state="normal" if enabled else "disabled",
+            bg=STOP_BG if enabled else STOP_DISABLED_BG,
+            fg=STOP_FG if enabled else STOP_DISABLED_FG,
+            cursor="hand2" if enabled else "arrow",
+        )
+
     def _send_message(self, _event=None) -> str:
         if self.busy:
-            self._set_status("Génération en cours… utilisez « Stop » (Échap).", "starting")
+            self._set_status("Génération en cours… utilisez « Arrêter » (Échap).", "starting")
             return "break"
         if self._pulling:
             self._set_status("Téléchargement de modèle en cours…", "starting")
@@ -1992,7 +2003,7 @@ class MyIAApp:
     def _start_generation(self, user_text: str, model: str) -> None:
         self.busy = True
         self._set_send_enabled(False)
-        self.stop_btn.configure(state="normal")
+        self._set_stop_enabled(True)
         self.cancel_event = threading.Event()
         self._set_status(f"Qwen réfléchit — {model}…", "busy")
 
@@ -2052,7 +2063,7 @@ class MyIAApp:
             return
         self.cancel_event.set()
         self._set_status("Arrêt demandé…", "starting")
-        self.stop_btn.configure(state="disabled")
+        self._set_stop_enabled(False)
 
     def _finish_generation(
         self,
@@ -2064,7 +2075,7 @@ class MyIAApp:
         self.busy = False
         self._stop_thinking(remove=True)
         self._set_send_enabled(True)
-        self.stop_btn.configure(state="disabled")
+        self._set_stop_enabled(False)
 
         if full_text.strip():
             self._remember(full_text.rstrip() + "\n", "body")
