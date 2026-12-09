@@ -50,6 +50,7 @@ from .ollama_client import (
     model_available,
     pull_model,
     restart_server,
+    stop_local_server,
     stream_chat,
 )
 
@@ -243,6 +244,7 @@ class MyIAApp:
         self.current_conversation: Conversation | None = None
         self._refreshing = False
         self._starting = False
+        self._stopping = False
         self._pulling = False
         self._loading = False
         self._stats_running = False
@@ -466,10 +468,18 @@ class MyIAApp:
         )
         self.start_btn.grid(row=0, column=3, padx=(8, 0))
 
+        self.stop_server_btn = self._ghost_button(
+            inner, "Arrêter Ollama", self._stop_ollama_async
+        )
+        self.stop_server_btn.configure(
+            fg=DANGER, activeforeground=DANGER, state="disabled"
+        )
+        self.stop_server_btn.grid(row=0, column=4, padx=(8, 0))
+
         self.pull_btn = ttk.Button(
             inner, text="Télécharger le modèle", command=self._pull_model_async
         )
-        self.pull_btn.grid(row=0, column=4, padx=(8, 0))
+        self.pull_btn.grid(row=0, column=5, padx=(8, 0))
 
         tk.Label(
             inner,
@@ -480,7 +490,7 @@ class MyIAApp:
             font=self.small_font,
             bg=CARD,
             fg=MUTED,
-        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(7, 0))
+        ).grid(row=1, column=0, columnspan=6, sticky="w", pady=(7, 0))
 
     def _build_main_area(self) -> None:
         main = ttk.Panedwindow(self.root, orient="horizontal")
@@ -1238,6 +1248,17 @@ class MyIAApp:
         text, color = mapping.get(state, mapping["idle"])
         self.conn_label.configure(text=text, fg=color)
         self.server_state = state
+        can_stop = (
+            state == "ready"
+            and is_local_host(self.settings.host)
+            and not self._starting
+            and not self._stopping
+        )
+        if hasattr(self, "stop_server_btn"):
+            self.stop_server_btn.configure(
+                state="normal" if can_stop else "disabled",
+                cursor="hand2" if can_stop else "arrow",
+            )
         if detail:
             self._set_status(detail, state)
 
@@ -1620,6 +1641,53 @@ class MyIAApp:
             except Exception as exc:  # noqa: BLE001
                 self.queue.put(("start_done", False, f"Erreur inattendue : {exc}"))
                 self.queue.put(("connection", "error", None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _stop_ollama_async(self) -> None:
+        """Arrête l'instance Ollama locale sans fermer myIA."""
+
+        if self._starting or self._stopping:
+            return
+        if self.busy:
+            self._set_status(
+                "Arrêtez la génération en cours avant d'arrêter Ollama.", "starting"
+            )
+            return
+        host = self.settings.host
+        if not is_local_host(host):
+            self._set_status(
+                "L'arrêt d'Ollama n'est disponible que pour une instance locale.",
+                "error",
+            )
+            return
+        if self.server_state != "ready":
+            self._set_status("Ollama n'est pas démarré.", "idle")
+            return
+        if not messagebox.askyesno(
+            "Arrêter Ollama",
+            "Arrêter le serveur Ollama local ?\n\n"
+            "Les discussions sont enregistrées localement et restent accessibles. "
+            "Vous pourrez redémarrer Ollama avec « Démarrer Qwen / Ollama ».",
+            parent=self.root,
+        ):
+            return
+
+        self._stopping = True
+        self.start_btn.configure(state="disabled")
+        self.stop_server_btn.configure(state="disabled", cursor="arrow")
+        self._set_connection("starting", "Arrêt d'Ollama en cours…")
+
+        def work() -> None:
+            try:
+                pids = stop_local_server(
+                    host, lambda text: self.queue.put(("status", text))
+                )
+                self.queue.put(("server_stopped", pids))
+            except OllamaError as exc:
+                self.queue.put(("server_stop_error", str(exc)))
+            except Exception as exc:  # noqa: BLE001
+                self.queue.put(("server_stop_error", f"Erreur inattendue : {exc}"))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2552,6 +2620,34 @@ class MyIAApp:
                 self._set_status("Échec du démarrage d'Ollama.", "error")
                 self._log_error(detail)
                 messagebox.showerror("Ollama", detail, parent=self.root)
+        elif kind == "server_stopped":
+            self._stopping = False
+            self.start_btn.configure(state="normal")
+            self.server_models = []
+            names = self._refresh_model_choices()
+            pids = [str(pid) for pid in (message[1] or [])]
+            detail = (
+                "Ollama arrêté (PID " + ", ".join(pids) + ")."
+                if pids
+                else "Ollama était déjà arrêté."
+            )
+            if names:
+                detail += f" {len(names)} modèle(s) local(aux) disponible(s)."
+            self._set_connection("idle", detail)
+            self._log_system(
+                "Instance Ollama arrêtée. Les discussions restent enregistrées localement ; "
+                "cliquez sur « Démarrer Qwen / Ollama » pour la relancer."
+            )
+        elif kind == "server_stop_error":
+            self._stopping = False
+            self.start_btn.configure(state="normal")
+            detail = str(message[1])
+            self._set_status("Échec de l'arrêt d'Ollama.", "error")
+            self._log_error(detail)
+            # En cas d'échec le serveur est probablement toujours actif : on
+            # réactive la possibilité de réessayer.
+            self._set_connection("ready", None)
+            messagebox.showerror("Arrêter Ollama", detail, parent=self.root)
         elif kind == "file":
             self._on_file_loaded(message[1])
         elif kind == "file_error":

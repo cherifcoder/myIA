@@ -38,6 +38,11 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
   vérifie `http://127.0.0.1:11434/api/tags`, lance `ollama serve` en arrière-plan
   (sans console, sans bloquer Tkinter) et affiche l'état *Arrêté*, *Démarrage en
   cours…*, *Prêt / Connecté* ou *Erreur*.
+- **Arrêt d'Ollama depuis l'interface** : bouton *Arrêter Ollama* (rouge, actif
+  lorsque le serveur local est connecté) qui arrête proprement l'instance locale
+  sans fermer myIA. Les discussions restent enregistrées ; *Démarrer Qwen /
+  Ollama* permet de la relancer. L'app refuse de tuer un processus qui n'est pas
+  Ollama.
 - **Instance déjà lancée au démarrage** : si Ollama/Qwen tourne déjà, myIA prévient
   et propose soit de s'y connecter directement, soit de l'arrêter puis de le
   relancer pour repartir d'un état propre. Le choix peut être mémorisé
