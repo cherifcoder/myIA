@@ -42,11 +42,13 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
   et propose soit de s'y connecter directement, soit de l'arrêter puis de le
   relancer pour repartir d'un état propre. Le choix peut être mémorisé
   (`startup_policy`) et l'arrêt refuse de tuer un processus qui n'est pas Ollama.
-- **Historique local des conversations** : chaque échange est enregistré
-  automatiquement dans `%APPDATA%\myIA\conversations` (un fichier JSON par
-  conversation, écriture atomique). Une fenêtre *Historique* permet d'ouvrir,
-  renommer et supprimer les conversations ; les fichiers joints sont restaurés
-  avec leur contexte.
+- **Nouvelle discussion / historique local** : le bouton *Nouvelle discussion*
+  (`Ctrl+N`) démarre un échange vierge sans supprimer les précédents. Chaque
+  discussion est enregistrée automatiquement dans `%APPDATA%\myIA\conversations`
+  (un fichier JSON par conversation, écriture atomique). La fenêtre *Historique*
+  (`Ctrl+H`) permet d'ouvrir, renommer et supprimer les discussions ; les fichiers
+  joints sont restaurés avec leur contexte. Les discussions restent sur le PC
+  jusqu'à suppression manuelle.
 - **Mode nuit** : bouton *Mode nuit / Mode clair* (ou `Ctrl+D`), palette complète
   appliquée à l'interface et mémorisée dans la configuration.
 - **Sélection du modèle** : liste déroulante alimentée automatiquement par les
@@ -71,7 +73,7 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
   (lignes, colonnes, valeurs manquantes, moyenne/médiane/écart-type/quartiles,
   modalités principales, corrélations notables). Les calculs sont faits avec
   **pandas** et **NumPy** sur la machine, sans envoi de données.
-- **Copier / effacer** la conversation, statistiques de génération (durée, débit).
+- **Copier** la conversation et voir les statistiques de génération (durée, débit).
 - **Glisser-déposer** de un ou plusieurs fichiers (via `tkinterdnd2`), avec repli
   automatique sur *Parcourir…* si le DnD natif n'est pas disponible. Les dossiers
   déposés sont explorés (20 fichiers max).
@@ -210,7 +212,7 @@ python -m unittest discover -s tests -v
 | `Échap` | Interrompre la génération |
 | `F5` | Actualiser la liste des modèles |
 | `Ctrl+H` | Ouvrir l'historique des conversations |
-| `Ctrl+N` | Nouvelle conversation (l'ancienne reste dans l'historique) |
+| `Ctrl+N` | Nouvelle discussion (l'ancienne reste dans l'historique local) |
 | `Ctrl+D` | Basculer mode clair / mode nuit |
 | `Suppr` (liste fichiers) | Retirer la sélection |
 | Double-clic fichier | Aperçu du contenu |

@@ -497,14 +497,14 @@ class MyIAApp:
         )
         self.chat_title_label = tk.Label(
             chat_head,
-            text="Nouvelle conversation",
+            text="Nouvelle discussion",
             font=self.small_font,
             bg=CARD,
             fg=MUTED,
         )
         self.chat_title_label.pack(side="left", padx=(8, 0))
 
-        self._ghost_button(chat_head, "Effacer", self._clear_conversation).pack(
+        self._ghost_button(chat_head, "Nouvelle discussion", self._clear_conversation).pack(
             side="right", padx=(6, 0)
         )
         self._ghost_button(chat_head, "Copier", self._copy_conversation).pack(side="right")
@@ -638,7 +638,7 @@ class MyIAApp:
         )
         tk.Label(
             top,
-            text="Ctrl+Entrée pour envoyer · Échap pour arrêter · Ctrl+H historique · Ctrl+D thème",
+            text="Ctrl+Entrée envoyer · Ctrl+N nouvelle discussion · Ctrl+H historique · Ctrl+D thème",
             font=self.small_font,
             bg=CARD,
             fg=MUTED,
@@ -1875,13 +1875,16 @@ class MyIAApp:
             self._set_status(f"Copie impossible : {exc}", "error")
 
     def _clear_conversation(self) -> None:
+        """Démarre une nouvelle discussion sans supprimer l'historique local."""
+
         if self.busy:
-            self._set_status("Arrêtez la génération avant d'effacer.", "starting")
+            self._set_status("Arrêtez la génération avant de créer une nouvelle discussion.", "starting")
             return
         if self.history and not messagebox.askyesno(
-            "Nouvelle conversation",
-            "Effacer la conversation affichée ?\n\n"
-            "Elle reste enregistrée dans l'historique local et pourra être rouverte.",
+            "Nouvelle discussion",
+            "Démarrer une nouvelle discussion ?\n\n"
+            "La discussion actuelle reste enregistrée localement dans l'historique "
+            "et pourra être rouverte tant que vous ne la supprimez pas.",
             parent=self.root,
         ):
             return
@@ -1895,9 +1898,10 @@ class MyIAApp:
         self.current_conversation = None
         self._update_chat_title()
         self._log_system(
-            "Nouvelle conversation. L'historique précédent reste accessible via « Historique »."
+            "Nouvelle discussion. Les discussions précédentes restent dans l'historique local "
+            "(%APPDATA%\\myIA\\conversations) jusqu'à suppression manuelle."
         )
-        self._set_status("Nouvelle conversation.", "idle")
+        self._set_status("Nouvelle discussion prête. L'historique local est conservé.", "idle")
         self.root.after(80, self._focus_input)
 
     def _set_send_enabled(self, enabled: bool) -> None:
@@ -1997,7 +2001,7 @@ class MyIAApp:
         self.current_conversation.model = model
         if (
             not self.current_conversation.messages
-            or self.current_conversation.title in {"", "Nouvelle conversation"}
+            or self.current_conversation.title in {"", "Nouvelle conversation", "Nouvelle discussion"}
         ):
             self.current_conversation.title = title_from_text(user_text)
         self._update_chat_title()
@@ -2146,7 +2150,7 @@ class MyIAApp:
         if not hasattr(self, "chat_title_label"):
             return
         if self.current_conversation is None:
-            title = "Nouvelle conversation"
+            title = "Nouvelle discussion"
         else:
             title = self.current_conversation.title or "Sans titre"
         if len(title) > 46:
@@ -2169,7 +2173,7 @@ class MyIAApp:
             ),
             "",
         )
-        if conversation.title in {"", "Nouvelle conversation"} and first_user:
+        if conversation.title in {"", "Nouvelle conversation", "Nouvelle discussion"} and first_user:
             conversation.title = title_from_text(first_user)
         conversation.model = model or conversation.model
         conversation.messages = [dict(message) for message in self.history]
