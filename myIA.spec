@@ -7,7 +7,14 @@ from PyInstaller.utils.hooks import collect_all
 
 # tkinterdnd2 embarque des binaires Tcl/Tk (tkdnd) qu'il faut copier dans l'exe.
 datas, binaries, hiddenimports = collect_all("tkinterdnd2")
-hiddenimports += ["pypdf", "openpyxl", "docx"]
+hiddenimports += [
+    "pypdf",
+    "openpyxl",
+    "docx",
+    # Imports différés dans myia.data_stats : à déclarer explicitement.
+    "pandas",
+    "numpy",
+]
 
 icon_path = os.path.join("assets", "myIA.ico")
 icon = icon_path if os.path.exists(icon_path) else None

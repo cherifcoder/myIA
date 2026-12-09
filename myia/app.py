@@ -18,6 +18,12 @@ from typing import Any, Sequence
 
 from . import __version__
 from .config import Settings
+from .data_stats import (
+    TABULAR_EXTENSIONS,
+    StatsError,
+    StatsReport,
+    analyze_tabular_files,
+)
 from .file_loader import (
     SUPPORTED_EXTENSIONS,
     FileLoadError,
@@ -184,6 +190,7 @@ def apply_palette(name: str) -> str:
 apply_palette("light")
 
 MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+THINKING_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
 
 def create_root() -> tuple[tk.Tk, bool]:
@@ -236,9 +243,13 @@ class MyIAApp:
         self._starting = False
         self._pulling = False
         self._loading = False
+        self._stats_running = False
         self._model_user_edited = False
         self._pending_file_errors: list[str] = []
         self._status_kind = "info"
+        self._thinking = False
+        self._thinking_job: str | None = None
+        self._thinking_frame = 0
 
         self._configure_window()
         self._build_fonts()
@@ -596,6 +607,13 @@ class MyIAApp:
             side="left", padx=(6, 0)
         )
 
+        self.stats_btn = self._ghost_button(
+            files_card,
+            "📊 Analyse statistique (CSV / Excel)",
+            self._open_statistics,
+        )
+        self.stats_btn.grid(row=4, column=0, sticky="ew", padx=12, pady=(8, 0))
+
         self.files_hint = tk.Label(
             files_card,
             text="",
@@ -606,7 +624,7 @@ class MyIAApp:
             anchor="w",
             wraplength=310,
         )
-        self.files_hint.grid(row=4, column=0, sticky="ew", padx=14, pady=(8, 12))
+        self.files_hint.grid(row=5, column=0, sticky="ew", padx=14, pady=(8, 12))
 
     def _build_input_area(self) -> None:
         input_card = tk.Frame(self.root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
@@ -704,6 +722,13 @@ class MyIAApp:
         self.chat.tag_configure("role_error_body", font=self.ui_font, foreground=TAG_ERROR)
         self.chat.tag_configure("body", font=self.ui_font, foreground=TEXT)
         self.chat.tag_configure("meta", font=self.small_font, foreground=TAG_META, spacing1=6)
+        self.chat.tag_configure(
+            "thinking",
+            font=self.mono_font,
+            foreground=ACCENT,
+            spacing1=6,
+            spacing3=2,
+        )
 
     def _accent_button(self, parent: tk.Misc, text: str, command) -> tk.Button:
         return tk.Button(
@@ -748,7 +773,7 @@ class MyIAApp:
         return "☀ Mode clair" if self.settings.theme == "dark" else "🌙 Mode nuit"
 
     def _toggle_theme(self) -> None:
-        if self.busy or self._starting or self._pulling:
+        if self.busy or self._starting or self._pulling or self._stats_running:
             self._set_status("Attendez la fin de l'opération en cours avant de changer de thème.", "starting")
             return
         self.settings.theme = "dark" if self.settings.theme == "light" else "light"
@@ -1038,6 +1063,166 @@ class MyIAApp:
         viewer.insert("1.0", item.text[:200_000])
         viewer.configure(state="disabled")
         window.bind("<Escape>", lambda _event: window.destroy())
+
+    def _tabular_paths(self) -> list[Path]:
+        """Chemins des pièces jointes exploitables par l'analyse statistique."""
+
+        return [
+            item.path
+            for item in self.files
+            if item.path.suffix.lower() in TABULAR_EXTENSIONS
+        ]
+
+    def _open_statistics(self) -> None:
+        """Lance l'analyse pandas/NumPy des fichiers tabulaires joints."""
+
+        if self._stats_running:
+            self._set_status("Une analyse statistique est déjà en cours…", "starting")
+            return
+        if self._loading:
+            self._set_status("Attendez la fin de la lecture des fichiers.", "starting")
+            return
+        paths = self._tabular_paths()
+        if not paths:
+            messagebox.showinfo(
+                "Analyse statistique",
+                "Ajoutez d'abord au moins un fichier CSV, TSV, XLSX ou XLSM, "
+                "puis cliquez de nouveau sur « Analyse statistique ».",
+                parent=self.root,
+            )
+            return
+
+        self._stats_running = True
+        self.stats_btn.configure(state="disabled")
+        self._set_status(
+            f"Analyse statistique de {len(paths)} fichier(s) avec pandas et NumPy…",
+            "starting",
+        )
+        snapshot = list(paths)
+
+        def work() -> None:
+            try:
+                report = analyze_tabular_files(snapshot)
+                self.queue.put(("stats_done", report))
+            except StatsError as exc:
+                self.queue.put(("stats_error", str(exc)))
+            except Exception as exc:  # noqa: BLE001
+                self.queue.put(("stats_error", f"Erreur inattendue : {exc}"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_statistics(self, report: StatsReport | None, error: str = "") -> None:
+        self._stats_running = False
+        self.stats_btn.configure(state="normal")
+        if report is not None:
+            detail = f"{report.file_count} fichier(s)"
+            if report.sheet_count != report.file_count:
+                detail += f", {report.sheet_count} feuille(s)"
+            self._set_status(f"Analyse statistique terminée — {detail}.", "ready")
+            self._show_statistics_dialog(report)
+            return
+        self._set_status("Analyse statistique impossible.", "error")
+        messagebox.showerror("Analyse statistique", error, parent=self.root)
+
+    def _show_statistics_dialog(self, report: StatsReport) -> None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Analyse statistique — myIA")
+        dialog.geometry("980x680")
+        dialog.minsize(720, 460)
+        dialog.configure(bg=CARD)
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        header = tk.Frame(dialog, bg=CARD)
+        header.pack(fill="x", padx=18, pady=(14, 4))
+        tk.Label(
+            header,
+            text="Statistiques descriptives",
+            font=self.section_font,
+            bg=CARD,
+            fg=TEXT,
+            anchor="w",
+        ).pack(side="left")
+        self._ghost_button(header, "Fermer", dialog.destroy).pack(side="right")
+
+        tk.Label(
+            dialog,
+            text=(
+                "Calcul local avec pandas + NumPy · aucune donnée envoyée. "
+                "Copiez le rapport ou insérez-le dans votre message."
+            ),
+            font=self.small_font,
+            bg=CARD,
+            fg=MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=18, pady=(0, 8))
+
+        body = tk.Frame(dialog, bg=CARD)
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+
+        viewer = tk.Text(
+            body,
+            wrap="word",
+            font=self.mono_font,
+            bg=PREVIEW_BG,
+            fg=TEXT,
+            relief="flat",
+            padx=10,
+            pady=8,
+            selectbackground=SELECT_BG,
+            selectforeground=SELECT_FG,
+        )
+        viewer.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(body, orient="vertical", command=viewer.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        viewer.configure(yscrollcommand=scroll.set)
+        viewer.insert("1.0", report.text)
+        viewer.configure(state="disabled")
+
+        def copy_report() -> None:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(report.text)
+            self.root.update_idletasks()
+            self._set_status("Rapport statistique copié dans le presse-papiers.", "ready")
+
+        def insert_report() -> None:
+            self._insert_statistics_report(report.text)
+            try:
+                dialog.grab_release()
+            except tk.TclError:
+                pass
+            dialog.destroy()
+
+        actions = tk.Frame(dialog, bg=CARD)
+        actions.pack(fill="x", padx=16, pady=(0, 14))
+        self._accent_button(actions, "Insérer dans le message", insert_report).pack(
+            side="left"
+        )
+        self._ghost_button(actions, "Copier", copy_report).pack(side="left", padx=(8, 0))
+        self._ghost_button(actions, "Fermer", dialog.destroy).pack(side="right")
+
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.update_idletasks()
+        width = max(820, min(1100, dialog.winfo_reqwidth()))
+        height = max(520, min(820, dialog.winfo_reqheight()))
+        screen_w = dialog.winfo_screenwidth()
+        screen_h = dialog.winfo_screenheight()
+        dialog.geometry(
+            f"{width}x{height}+{max(0, (screen_w - width) // 2)}"
+            f"+{max(0, (screen_h - height) // 3)}"
+        )
+        viewer.focus_set()
+
+    def _insert_statistics_report(self, text: str) -> None:
+        if not hasattr(self, "input_text"):
+            return
+        current = self.input_text.get("1.0", "end-1c")
+        prefix = "\n\n" if current.strip() else ""
+        self.input_text.insert("end", prefix + text.strip() + "\n")
+        self._set_status("Rapport statistique inséré dans le message.", "ready")
+        self.root.after(80, self._focus_input)
 
     # ------------------------------------------------------------------
     # Serveur Ollama et modèles
@@ -1576,6 +1761,12 @@ class MyIAApp:
         self.chat.see("end")
 
     def _append_chunk(self, text: str) -> None:
+        if text and self._thinking:
+            self._stop_thinking(remove=True)
+            if self.cancel_event.is_set():
+                self._set_status("Arrêt demandé…", "starting")
+            else:
+                self._set_status("Réponse en cours…", "busy")
         at_bottom = self.chat.yview()[1] >= 0.995
         self.chat.configure(state="normal")
         self.chat.insert("end", text, ("body",))
@@ -1590,6 +1781,77 @@ class MyIAApp:
             self.chat.insert("end", text, tags)
         self.chat.configure(state="disabled")
         self.chat.see("end")
+
+    # ------------------------------------------------------------------
+    # Animation « Qwen réfléchit »
+    # ------------------------------------------------------------------
+    def _thinking_text(self) -> str:
+        frame = THINKING_FRAMES[self._thinking_frame % len(THINKING_FRAMES)]
+        dots = "." * (1 + self._thinking_frame % 3)
+        return f"{frame} Qwen réfléchit{dots}\n"
+
+    def _start_thinking(self) -> None:
+        """Affiche une ligne animée dans la conversation pendant l'attente."""
+
+        self._stop_thinking(remove=True)
+        self._thinking = True
+        self._thinking_frame = 0
+        try:
+            self.chat.configure(state="normal")
+            self.chat.insert("end", self._thinking_text(), ("thinking",))
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+        except tk.TclError:
+            self._thinking = False
+            return
+        try:
+            self._thinking_job = self.root.after(130, self._animate_thinking)
+        except tk.TclError:
+            self._thinking_job = None
+
+    def _replace_thinking_text(self, text: str) -> None:
+        try:
+            ranges = self.chat.tag_ranges("thinking")
+            self.chat.configure(state="normal")
+            if ranges:
+                self.chat.delete(ranges[0], ranges[1])
+            self.chat.insert("end", text, ("thinking",))
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+        except tk.TclError:
+            self._thinking = False
+
+    def _animate_thinking(self) -> None:
+        self._thinking_job = None
+        if not self._thinking:
+            return
+        self._thinking_frame += 1
+        self._replace_thinking_text(self._thinking_text())
+        if not self._thinking:
+            return
+        try:
+            self._thinking_job = self.root.after(130, self._animate_thinking)
+        except tk.TclError:
+            self._thinking_job = None
+
+    def _stop_thinking(self, remove: bool = True) -> None:
+        self._thinking = False
+        if self._thinking_job is not None:
+            try:
+                self.root.after_cancel(self._thinking_job)
+            except tk.TclError:
+                pass
+            self._thinking_job = None
+        if not remove:
+            return
+        try:
+            ranges = self.chat.tag_ranges("thinking")
+            if ranges:
+                self.chat.configure(state="normal")
+                self.chat.delete(ranges[0], ranges[1])
+                self.chat.configure(state="disabled")
+        except tk.TclError:
+            pass
 
     def _log_system(self, text: str) -> None:
         stamp = time.strftime("%H:%M")
@@ -1728,7 +1990,7 @@ class MyIAApp:
         self._set_send_enabled(False)
         self.stop_btn.configure(state="normal")
         self.cancel_event = threading.Event()
-        self._set_status(f"Génération avec {model}…", "busy")
+        self._set_status(f"Qwen réfléchit — {model}…", "busy")
 
         if self.current_conversation is None:
             self.current_conversation = Conversation.new(model)
@@ -1745,6 +2007,7 @@ class MyIAApp:
         self._append_chat(f"Vous · {stamp}\n", "role_user")
         self._append_chat(user_text + "\n", "body")
         self._append_chat(f"Qwen · {stamp}\n", "role_assistant")
+        self._start_thinking()
         self._save_current_conversation(silent=True)
 
         messages = self._build_messages()
@@ -1795,6 +2058,7 @@ class MyIAApp:
         error: str | None = None,
     ) -> None:
         self.busy = False
+        self._stop_thinking(remove=True)
         self._set_send_enabled(True)
         self.stop_btn.configure(state="disabled")
 
@@ -2292,6 +2556,10 @@ class MyIAApp:
                 if len(errors) > 8:
                     summary += f"\n\n… et {len(errors) - 8} autre(s)."
                 messagebox.showwarning("Fichiers ignorés", summary, parent=self.root)
+        elif kind == "stats_done":
+            self._finish_statistics(message[1])
+        elif kind == "stats_error":
+            self._finish_statistics(None, str(message[1]))
         elif kind == "pull_progress":
             self._set_status(message[1], "starting")
         elif kind == "pull_done":
@@ -2334,6 +2602,7 @@ class MyIAApp:
             return
         self._save_current_conversation(silent=True)
         self.settings.save()
+        self._stop_thinking(remove=False)
         self.server_stop.set()
         self.cancel_event.set()
         self.cancel_pull.set()

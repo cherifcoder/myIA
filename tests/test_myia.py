@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from myia.config import DEFAULT_MODEL, Settings
+from myia.data_stats import StatsError, analyze_tabular_files
 from myia.file_loader import FileLoadError, read_file, truncate_middle
 from myia.history import Conversation, ConversationStore, title_from_text
 from myia.ollama_client import (
@@ -17,6 +18,14 @@ from myia.ollama_client import (
     model_available,
     parse_netstat_listeners,
 )
+
+try:
+    import numpy  # noqa: F401
+    import pandas  # noqa: F401
+
+    _HAS_STATS = True
+except ImportError:  # pragma: no cover - dépend de l'environnement
+    _HAS_STATS = False
 
 
 class FileLoaderTests(unittest.TestCase):
@@ -246,6 +255,44 @@ class NetstatParsingTests(unittest.TestCase):
     def test_ignores_garbage(self) -> None:
         sample = "  TCP    pas:un:port    0.0.0.0:0    LISTENING    x\n"
         self.assertEqual(parse_netstat_listeners(sample, 11434), [])
+
+
+@unittest.skipUnless(_HAS_STATS, "pandas et numpy ne sont pas installés")
+class DataStatsTests(unittest.TestCase):
+    def test_summarises_semicolon_csv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ventes.csv"
+            path.write_text(
+                "region;ventes;prix\nNord;10;2,5\nSud;;3,5\nEst;30;4,0\n",
+                encoding="utf-8",
+            )
+            report = analyze_tabular_files([path])
+            self.assertEqual(report.file_count, 1)
+            self.assertIn("ventes.csv", report.text)
+            self.assertIn("Lignes : 3", report.text)
+            self.assertIn("Colonnes numériques (2)", report.text)
+            self.assertIn("moyenne=20", report.text)
+            self.assertIn("region", report.text)
+            self.assertIn("principales", report.text)
+
+    def test_rejects_empty_selection(self) -> None:
+        with self.assertRaises(StatsError):
+            analyze_tabular_files([])
+
+    def test_analyses_excel_sheet(self) -> None:
+        import pandas as pd
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clients.xlsx"
+            pd.DataFrame({"age": [20, 30, 40], "ville": ["Lille", "Lyon", "Lille"]}).to_excel(
+                path, index=False, sheet_name="Clients"
+            )
+            report = analyze_tabular_files([path])
+            self.assertEqual(report.file_count, 1)
+            self.assertEqual(report.sheet_count, 1)
+            self.assertIn("feuille « Clients »", report.text)
+            self.assertIn("age", report.text)
+            self.assertIn("ville", report.text)
 
 
 if __name__ == "__main__":

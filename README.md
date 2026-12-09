@@ -9,8 +9,9 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
 > restent sur la machine (`http://127.0.0.1:11434`).
 
 > **Validé sur** Windows 11 · Python 3.12.10 · PyInstaller 6.22.3 · tkinterdnd2 0.7.0
-> (22 tests unitaires, smoke test de l'interface clair/sombre, historique local,
-> dialogue de démarrage, arrêt/relance réelle d'Ollama, build et lancement de l'exe).
+> (25 tests unitaires, smoke test de l'interface clair/sombre, historique local,
+> dialogue de démarrage, arrêt/relance réelle d'Ollama, analyse statistique pandas/NumPy,
+> build et lancement de l'exe).
 
 ---
 
@@ -62,6 +63,14 @@ compilation en un exécutable **`myIA.exe`** autonome avec PyInstaller.
 - **Chat en streaming** : `/api/chat` en streaming, exécuté dans un thread dédié,
   rendu progressif dans la conversation. `Ctrl+Entrée` pour envoyer, `Échap` ou
   *Stop* pour interrompre.
+- **Animation « IA en réflexion »** : pendant l'attente de la première réponse,
+  un indicateur animé (`⠋ Qwen réfléchit...`) s'affiche dans la conversation puis
+  disparaît dès que le texte commence à arriver.
+- **Analyse statistique locale** : bouton *Analyse statistique (CSV / Excel)* pour
+  calculer des statistiques descriptives sur les fichiers tabulaires joints
+  (lignes, colonnes, valeurs manquantes, moyenne/médiane/écart-type/quartiles,
+  modalités principales, corrélations notables). Les calculs sont faits avec
+  **pandas** et **NumPy** sur la machine, sans envoi de données.
 - **Copier / effacer** la conversation, statistiques de génération (durée, débit).
 - **Glisser-déposer** de un ou plusieurs fichiers (via `tkinterdnd2`), avec repli
   automatique sur *Parcourir…* si le DnD natif n'est pas disponible. Les dossiers
@@ -180,12 +189,16 @@ python -m unittest discover -s tests -v
 5. **Analyser** : posez la question (« Résume ce PDF », « Explique ce code »,
    « Quelles anomalies dans ce CSV ? »). Les fichiers joints restent dans le
    contexte tant qu'ils ne sont pas retirés, ce qui permet les questions de suivi.
-6. **Retrouver un échange** : bouton *Historique* (`Ctrl+H`) → sélectionnez une
+6. **Statistiques** : pour un fichier CSV/TSV/Excel joint, cliquez sur
+   **Analyse statistique (CSV / Excel)**. myIA calcule localement un rapport
+   (pandas + NumPy) que vous pouvez copier ou insérer directement dans le message
+   pour demander une interprétation au modèle.
+7. **Retrouver un échange** : bouton *Historique* (`Ctrl+H`) → sélectionnez une
    conversation → *Ouvrir*. Elle est rechargée avec ses messages et ses fichiers ;
    vous pouvez la renommer ou la supprimer.
-7. **Changer d'apparence** : bouton *Mode nuit* (`Ctrl+D`). Le choix est conservé
+8. **Changer d'apparence** : bouton *Mode nuit* (`Ctrl+D`). Le choix est conservé
    au prochain lancement.
-8. **Télécharger un modèle** : saisissez son nom puis *Télécharger le modèle*
+9. **Télécharger un modèle** : saisissez son nom puis *Télécharger le modèle*
    (nécessite un serveur Ollama démarré et une connexion Internet). Le modèle
    rejoint ensuite automatiquement la liste déroulante.
 
@@ -277,6 +290,8 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name myIA ^
   --hidden-import pypdf ^
   --hidden-import openpyxl ^
   --hidden-import docx ^
+  --hidden-import pandas ^
+  --hidden-import numpy ^
   main.py
 ```
 
@@ -383,6 +398,8 @@ python -m PyInstaller --noconfirm --clean myIA.spec
 - `pypdf` — extraction de texte PDF (facultatif).
 - `openpyxl` — lecture `.xlsx`/`.xlsm` (facultatif).
 - `python-docx` — lecture `.docx` (facultatif).
+- `pandas` + `numpy` — analyse statistique locale des CSV/TSV/Excel (calculs
+  vectorisés, descriptifs numériques/catégoriels).
 
 Tkinter est fourni avec Python sur Windows (pas de pip).
 
